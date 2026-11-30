@@ -1,0 +1,31 @@
+services:
+  app:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://stora:${POSTGRES_PASSWORD:-stora}@db:5432/stora
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+    ports: ["127.0.0.1:3000:3000"]
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: stora
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-stora}
+      POSTGRES_DB: stora
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U stora"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+  caddy:
+    image: caddy:2-alpine
+    ports: ["80:80", "443:443"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy_data:/data"]
+    depends_on: [app]
+    restart: unless-stopped
+volumes:
+  pgdata:
+  caddy_data:
