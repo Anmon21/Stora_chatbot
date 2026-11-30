@@ -29,7 +29,7 @@ const messagingItem = z.object({
 
 const payload = z.object({
   object: z.string(),
-  entry: z.array(z.object({ messaging: z.array(z.unknown()).optional() }).passthrough()),
+  entry: z.array(z.object({ id: z.string().optional(), messaging: z.array(z.unknown()).optional() }).passthrough()),
 });
 
 /**
@@ -50,7 +50,8 @@ export function parseWebhook(body: unknown): { events: InboundEvent[]; skipped: 
       const m = messagingItem.safeParse(raw);
       if (!m.success || !m.data.message) { skipped++; continue; }
       const { message, sender, recipient, timestamp } = m.data;
-      if (message.is_echo || message.is_deleted || message.is_self) { skipped++; continue; }
+      // Echo of our own message: flagged, or sent by the account itself (sender.id == entry.id).
+      if (message.is_echo || message.is_deleted || message.is_self || sender.id === entry.id) { skipped++; continue; }
       events.push({
         platform,
         externalUserId: sender.id,

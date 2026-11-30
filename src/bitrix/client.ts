@@ -55,7 +55,7 @@ export function createBitrixClient(cfg: Config, pool: Pool, log: Logger, onRefre
     status: () => call<{ CONFIGURED: boolean; STATUS: boolean; ERROR: boolean }>('imconnector.status', { CONNECTOR: connector, LINE: line }),
 
     /** Customer → Bitrix24 (imconnector.send.messages). chatId is our external chat key. */
-    sendMessage: (p: { userId: string; name: string; chatId: string; messageId: string; text: string; date?: number }) =>
+    sendMessage: (p: { userId: string; name: string; chatName?: string; chatId: string; messageId: string; text: string; date?: number }) =>
       call<{ SUCCESS: boolean; DATA: { RESULT: Array<{ SUCCESS: boolean; ERRORS?: unknown[]; session?: { ID: string; CHAT_ID: string } }> } }>(
         'imconnector.send.messages',
         {
@@ -63,7 +63,7 @@ export function createBitrixClient(cfg: Config, pool: Pool, log: Logger, onRefre
           MESSAGES: [{
             user: { id: p.userId, name: p.name },
             message: { id: p.messageId, date: p.date ?? Math.floor(Date.now() / 1000), text: p.text },
-            chat: { id: p.chatId, name: p.name },
+            chat: { id: p.chatId, name: p.chatName ?? p.name },
           }],
         },
       ),

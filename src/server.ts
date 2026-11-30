@@ -123,9 +123,13 @@ export function buildServer(deps: Deps): FastifyInstance {
   return app;
 }
 
-function profileName(platform: Platform, userId: string): string {
-  const label = platform === 'instagram' ? 'Instagram хэрэглэгч' : 'Messenger хэрэглэгч';
-  return `${label} ••${userId.slice(-4)}`;
+/** Bitrix24 user.name allows only letters, spaces, hyphens, apostrophes (max 25 chars): no digits or bullets. */
+function profileName(platform: Platform): string {
+  return platform === 'instagram' ? 'Instagram хэрэглэгч' : 'Messenger хэрэглэгч';
+}
+/** The masked id suffix goes in the chat name, which has no such restriction. */
+function chatName(platform: Platform, userId: string): string {
+  return `${profileName(platform)} ••${userId.slice(-4)}`;
 }
 
 /** Day 1 processing: ECHO_MODE replies with the text; otherwise forward to Bitrix24 (interim, replaced by the Day 2/3 pipeline). */
@@ -139,7 +143,8 @@ async function processInbound(deps: Deps, ev: InboundEvent, messageId: string, c
     } else if (ev.text) {
       const chatId = `${ev.platform}:${ev.externalUserId}`;
       const res = await deps.bitrix.sendMessage({
-        userId: chatId, name: profileName(ev.platform, ev.externalUserId), chatId, messageId: ev.mid, text: ev.text,
+        userId: chatId, name: profileName(ev.platform), chatName: chatName(ev.platform, ev.externalUserId),
+        chatId, messageId: ev.mid, text: ev.text,
       });
       const r = res.DATA.RESULT[0];
       if (!r?.SUCCESS) throw new Error('bitrix send.messages returned SUCCESS=false');

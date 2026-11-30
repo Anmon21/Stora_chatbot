@@ -25,6 +25,10 @@ describe('parseWebhook', () => {
     expect(events).toHaveLength(0);
     expect(skipped).toBe(3);
   });
+  it('skips messages sent by the account itself even without is_echo', () => {
+    const { events } = parseWebhook(wrap('instagram', [{ sender: { id: 'P1' }, recipient: { id: 'IG1' }, message: { mid: 'm6', text: 'x' } }]));
+    expect(events).toHaveLength(0);
+  });
   it('ignores unknown objects and garbage', () => {
     expect(parseWebhook({ object: 'whatsapp', entry: [] }).events).toEqual([]);
     expect(parseWebhook('nope').events).toEqual([]);

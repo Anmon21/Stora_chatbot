@@ -318,14 +318,14 @@ Keep these in one file so non-developers can edit them.
 
 ### Day 1: project setup and both connections
 
-- [ ] Project skeleton: config validation, `/health`, logging with redaction, database + migrations, docker-compose
-- [ ] Meta webhook: GET verification handshake; POST with signature check; store inbound messages
-- [ ] Meta Send API client; temporary `ECHO_MODE` that replies with the received text
-- [ ] Bitrix24 local app: install handler that stores tokens, plus automatic token refresh
-- [ ] `scripts/bitrix-setup.ts`: `imconnector.register` → `imconnector.activate` (test line) → `imconnector.connector.data.set` → `imconnector.status`
-- [ ] Send a test message into Bitrix24; receive `OnImConnectorMessageAdd`; confirm delivery
+- [x] Project skeleton: config validation, `/health`, logging with redaction, database + migrations, docker-compose. *Done and tested (typecheck, unit tests, real server against a throwaway Postgres, `docker build`). `docker-compose up` as a whole not run.*
+- [x] Meta webhook: GET verification handshake; POST with signature check; store inbound messages. *Done and tested locally: handshake, 401 on unsigned/bad signature, duplicate `mid` stored once, 200 before processing.*
+- [x] Meta Send API client; temporary `ECHO_MODE` that replies with the received text. *Written; never called against real Meta (no tokens).*
+- [x] Bitrix24 local app: install handler that stores tokens, plus automatic token refresh. *Written; install and refresh never run against a live portal.*
+- [x] `scripts/bitrix-setup.ts`: `imconnector.register` → `imconnector.activate` (test line) → `imconnector.connector.data.set` → `imconnector.status`. *Also binds `OnImConnectorMessageAdd` and `OnImConnectorDialogFinish`. Never run (no credentials).*
+- [ ] Send a test message into Bitrix24; receive `OnImConnectorMessageAdd`; confirm delivery. *Code written (`--test-message`, agent-reply handler, delivery status). Not run: needs credentials and a public HTTPS URL.*
 
-**Acceptance:** (1) a tester's Instagram message gets an echo reply; (2) a test message appears in the Bitrix24 test channel; (3) an agent's reply in Bitrix24 reaches the server and is marked delivered.
+**Acceptance:** (1) a tester's Instagram message gets an echo reply; (2) a test message appears in the Bitrix24 test channel; (3) an agent's reply in Bitrix24 reaches the server and is marked delivered. **Status: all three NOT yet verified (blocked on team inputs). See the Progress log at the end of this file.**
 
 ### Day 2: conversations and order lookup
 
@@ -392,3 +392,94 @@ Day N report
 - Blocked / needs team input: TODO(team) items still open
 - Next: first task for tomorrow
 ```
+
+---
+
+## 15. Progress log
+
+### Day 1 (2026-11-30)
+
+**What was done**
+- Checked the Meta and Bitrix24 docs first (rule 0.1). Two research subagents read the official pages and reported facts with source URLs.
+- Built the skeleton, Meta webhook and sender, Bitrix24 auth, client and event handling, the setup script, Docker files and 4 test files (15 tests).
+- Smoke-tested the real server against a throwaway Postgres container (removed afterwards).
+
+**What failed, and what was done about it**
+
+| # | What failed | Cause | Fix / retry |
+|---|---|---|---|
+| 1 | Both docs-research subagent calls were rejected | A session hook requires an explicit `model` on every agent call | Retried both with `model: haiku`; both succeeded |
+| 2 | Bitrix24 docs: `/api-reference/imconnector/` returned 404 | Wrong path. The section lives under `/api-reference/imopenlines/imconnector/` | The agent used the correct path; all connector pages were read |
+| 3 | Meta docs: the send-api reference and message-tags pages returned only site navigation | Pages render client-side and could not be read | Used other pages for send and webhook facts. **HUMAN_AGENT permission is still unverified** (see below) |
+| 4 | `tsc` error in `src/config.ts` (zod `.default('false')` after `.transform`) | The default must come before the transform | Moved `.default('false')` before `.transform(...)`; typecheck clean |
+| 5 | A `sed` command to fix #4 failed ("unterminated substitute pattern") | Quoting problem in the one-liner | Redid the change with the Edit tool instead |
+| 6 | Fastify printed `disableRequestLogging` deprecation warning | The option is deprecated in current Fastify | Switched to `logController: new LogController({ disableRequestLogging: true })`. Request logging stays off on purpose, because logged URLs would contain `hub.verify_token`. Retested: 0 warnings, 0 occurrences of the token in logs |
+
+**Doc findings that differ from or add to this spec**
+- **Bitrix24 install:** tokens arrive under the `auth` object in the POST body (no top-level `AUTH_ID` / `REFRESH_ID`). The handler must call `app.info` and check `CODE == client_id` before storing tokens. Implemented, and it also rejects any portal domain other than `BITRIX_DOMAIN`.
+- **Bitrix24 events:** `application_token` arrives as `auth.application_token`; events are form-urlencoded with nested keys (parsed with `qs`).
+- **Bitrix24 close event:** `OnImConnectorDialogFinish` exists (section 9.4 can use it; bound in setup script, handled on Day 3). Event handler URLs must contain a dot (no localhost).
+- **Bitrix24 tokens:** access token lasts 1 hour, refresh token 180 days; the refresh response returns a new refresh token that must replace the old one.
+- **Meta signature:** Messenger signs an escaped-unicode form of the body for non-ASCII text. Verification tries the raw bytes first, then the escaped form.
+- **Meta Instagram payload:** structure varies by login setup (some use a `changes[]` wrapper). Only `messaging[]` is parsed so far.
+- **Meta Instagram send:** with Instagram Login the endpoint is `graph.instagram.com` with a Bearer token; Page-linked accounts use `graph.facebook.com/{PAGE_ID}/messages`. The code uses the first; switch if the team uses Page-linked Instagram.
+- **Meta Graph version:** the first pass was inconclusive (the `/versions` page is stale). *Resolved by the opus pass below: v27.0 is released and latest; default changed to v27.0.*
+- **Meta Send API:** text limit is 1000 bytes for Instagram, so long bot or agent replies need splitting (not yet handled).
+
+**Still open from Day 1**
+- Acceptance checks 1–3 (need credentials, a test Open Channel and a public HTTPS URL).
+- Instagram `changes[]` payload variant, Page-linked Instagram option, long-message splitting.
+- HUMAN_AGENT tag: required permission or feature not verified (check on Day 3).
+- `docker-compose up` end to end, and Bitrix24 token refresh against a live portal.
+
+**Interim behaviour to remove**: with `ECHO_MODE=false`, text messages are forwarded straight to Bitrix24. The Day 2–3 pipeline replaces this, and `ECHO_MODE` is removed on Day 2.
+
+### Day 1 follow-up: docs research pass 2 (Claude Opus 5.5, 3 agents, 2026-11-30)
+
+Requested to close the gaps from the first (haiku) pass. Three opus agents ran in parallel: Meta Messenger, Meta Instagram, Bitrix24. All reports are model summaries of the docs; items marked *unverified* below could not be read.
+
+**What failed or could not be read in this pass**
+
+| What | Result | Consequence |
+|---|---|---|
+| Messenger Send API reference and message-tags pages (4 URL variants) | Navigation-only, 404, or "Page Not Found"; retrying will not help | The literal HUMAN_AGENT request body (`messaging_type: MESSAGE_TAG`, `tag: HUMAN_AGENT`) is **unverified** for Messenger and Instagram. Confirm on Day 3 with a real test call |
+| Instagram Facebook-Login messaging page `/docs/instagram-platform/instagram-api-with-facebook-login/messaging-api` | 404 | Used the Messenger Platform Instagram pages instead |
+| Bitrix24 tutorial and `imopenlines.config.add` / `config.list.get` pages | Cut off at about 40k characters; the agent only had a summary of the rest | Marked *[summary-based]*; re-check when creating the test line |
+| Unified Login messaging/send pages | Not fetched | Not evaluated (see decision below) |
+
+**Facts confirmed or corrected (Meta)**
+- **Graph API:** v27.0 released 2026-11-04 and is latest; v26.0 released 2026-07-29; no expiry published for either. The `/changelog/versions` table is stale. *Code default changed to v27.0.*
+- **Instagram payload:** both Instagram setups use `object: "instagram"` with `entry[].messaging[]` for DMs. The `changes[]` wrapper is for comments and mentions, not DMs. *This closes the Day 1 open item.* Echoes can be detected by `is_echo` or by `sender.id == entry.id`. *Code now filters on both.*
+- **Three Instagram setups, not two:** Unified Login (Meta's recommended setup for new integrations; `graph.facebook.com`, system-user token, business portfolio required), Instagram Login (`graph.instagram.com`, what the code uses), Facebook Login / Page-linked. An app can use Facebook Login or Instagram Login, not both.
+- **Customer name:** Instagram Login `GET graph.instagram.com/v27.0/<IGSID>?fields=name,username,profile_pic`; `name` can be null; needs `instagram_business_basic` + `instagram_business_manage_messages`. Page-linked needs `instagram_basic`, `pages_read_engagement` and others. Needed for the spec's 9.2 item 5.
+- **Limits:** Instagram text 1000 bytes (long replies must be split; not yet implemented). Instagram send rate 100 calls/s per account. Received media URLs expire, so download promptly (attachments are out of scope for v1).
+- **HUMAN_AGENT:** an App Review *feature* separate from `pages_messaging`; requires business verification and a custom inbox; 7-day window; non-promotional content only. Instagram supports the same concept, with optional App Review for it.
+- **Send errors:** outside the window returns code 10 with subcode 2018278 or 2534022; `551` user block; `613`/2018338 tag rate warning. No documented subcode for an expired HUMAN_AGENT window; check `code` + `error_subcode`.
+- **Webhook delivery:** respond 200 within 5 seconds (another page says 20). Messenger retries a few times; failures for 15 minutes raise an alert, **1 hour of failures unsubscribes the app** (you must re-subscribe). Instagram retries up to 36 hours. Order is not guaranteed.
+- **Production access:** webhooks only reach app-role users until Advanced Access (App Review + Business Verification). Pages disagree on whether serving only your own account needs review. Verify or plan for Advanced Access. Bots must answer within 30 seconds (policy).
+- **Unverified:** which secret signs Instagram Login webhooks (Meta app secret vs separate Instagram app secret). Test both on first real event.
+
+**Facts confirmed or corrected (Bitrix24)**
+- **Scope:** `imopenlines` covers `imconnector.*`, `imopenlines.*` and connector events. `event.bind` and `app.info` need only `basic`.
+- **Install flow:** `ONAPPINSTALL` goes to "Initial installation path" when the form is saved (the "Application completes the installation itself" option must be off). "Your handler path" must be a real page even for server apps. Events go only to the URL given in `event.bind`, never to "Your handler path". No response body is required; HTTP 200 is enough. Events are not delivered until installation completes.
+- **Tutorial order differs from the spec's chain:** register, `event.bind OnImConnectorMessageAdd` (right after register), then activation is driven by the Contact Center "Connect" click (placement `SETTING_CONNECTOR` carrying `LINE`), then `data.set`. The tutorial never calls `imconnector.status`. For our test line we call activate directly, which the docs also support.
+- **User name limits:** `user.name` allows only letters, spaces, hyphens and apostrophes, max 25 characters. *Bug found and fixed:* the Day 1 name `Instagram хэрэглэгч ••1234` would have been rejected; the masked suffix now goes in `chat.name`.
+- **Close events:** `OnImConnectorDialogFinish` fires when a conversation is closed (its `close_term` field hints it may fire before final close; unconfirmed). `OnSessionFinish` fires "when an operator finishes the dialog or the session closes automatically" and, for a session waiting on the customer, only at full close. It fires for all channels, so filter on `connector.connector_id`. Decide on Day 3 which to use.
+- **Tokens and events:** `application_token` is in every event's `auth`, but access/refresh tokens are not always present, so always use stored tokens. Install handler should not overwrite settings already stored (ours is protected by the `app.info` check and domain check).
+- **Limits:** REST rate limit is a leaky bucket of 50 (drains 2/s) per IP + portal, then 503 `QUERY_LIMIT_EXCEEDED`; 420 s method time per 10 minutes then 429. Errors: 401 `expired_token`, `invalid_grant` (refresh token expired), 400 `NOT_ACTIVE_LINE`. `imconnector.status` never errors for an unknown pair.
+- **Test line:** `imopenlines.config.add` creates a line and returns its ID; `TEMPORARY: "Y"` auto-deletes it after 8 hours; `config.list.get` lists lines. UI steps not documented.
+- **Unverified / not documented:** max message text length, whether name or avatar update on later messages, how to send history as a first message (spec 9.2 step 3; try one message with the history first, and test a batch), whether a closed dialog's user opens a new session on the next message.
+
+**Code changes made from this research** (typecheck clean, 16 tests pass)
+- `META_GRAPH_VERSION` default `v26.0` → `v27.0`.
+- Bitrix24 customer name no longer contains digits or bullets; masked id moved to `chat.name`.
+- Instagram echo filter also drops messages where `sender.id == entry.id`; new unit test.
+
+**Decisions needed from the team (new)**
+1. **Instagram setup:** Instagram Login (as coded), Unified Login (Meta's recommendation for new builds; requires a business portfolio and a different token), or Page-linked? This changes the send host, token type and webhook subscription call. The code only supports Instagram Login today.
+2. **Own account vs production:** plan on Meta Advanced Access (App Review + Business Verification) for the real launch, since the docs disagree on whether it is needed for your own account.
+
+**Added to later days**
+- Day 2/3: split replies over 1000 bytes (Instagram); fetch customer name via the profile endpoint.
+- Day 3: verify the HUMAN_AGENT tag with a live call; choose the close event; test sending history as the first message; test whether a closed session reopens.
+- Day 4: alert if webhook failures approach 1 hour (Meta unsubscribes the app); keep Meta webhook responses well under 5 seconds; App Review pack should cover `pages_messaging`, `instagram_business_manage_messages` and optionally Human Agent, with a screencast per permission and test instructions (and a bot reply within 30 seconds).
