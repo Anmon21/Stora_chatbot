@@ -2,16 +2,15 @@ import Fastify, { LogController, type FastifyInstance } from 'fastify';
 import type { Config } from './config.js';
 import type { Pool } from './db/index.js';
 import type { Logger } from './logger.js';
-import type { MetaSender } from './meta/send.js';
-import type { BitrixClient } from './bitrix/client.js';
 import { verifyMetaSignature } from './meta/signature.js';
 import { parseWebhook, type InboundEvent, type Platform } from './meta/webhook.js';
+import { processInbound, type PipelineDeps } from './core/pipeline.js';
 import { loadAuth, saveAuth } from './bitrix/auth.js';
 import { extractAgentMessages, parseBitrixBody, tokensMatch } from './bitrix/events.js';
 import * as q from './db/queries.js';
 
-export type Deps = {
-  cfg: Config; pool: Pool; log: Logger; sendMeta: MetaSender; bitrix: BitrixClient;
+export type Deps = PipelineDeps & {
+  run: <T>(key: string, task: () => Promise<T>) => Promise<T>; // per-conversation serial queue
   fetchImpl?: typeof fetch;
 };
 
@@ -58,8 +57,10 @@ export function buildServer(deps: Deps): FastifyInstance {
     // Respond 200 first, process asynchronously.
     setImmediate(() => {
       for (const item of queued) {
-        processInbound(deps, item.ev, item.messageId, item.conversationId).catch((e) =>
-          log.error({ err: (e as Error).message }, 'inbound processing failed'));
+        void deps.run(item.conversationId, () => processInbound(deps, {
+          messageId: item.messageId, conversationId: item.conversationId, platform: item.ev.platform,
+          userId: item.ev.externalUserId, mid: item.ev.mid, text: item.ev.text,
+        }));
       }
     });
     return reply.code(200).send('ok');
@@ -121,40 +122,6 @@ export function buildServer(deps: Deps): FastifyInstance {
   });
 
   return app;
-}
-
-/** Bitrix24 user.name allows only letters, spaces, hyphens, apostrophes (max 25 chars): no digits or bullets. */
-function profileName(platform: Platform): string {
-  return platform === 'instagram' ? 'Instagram хэрэглэгч' : 'Messenger хэрэглэгч';
-}
-/** The masked id suffix goes in the chat name, which has no such restriction. */
-function chatName(platform: Platform, userId: string): string {
-  return `${profileName(platform)} ••${userId.slice(-4)}`;
-}
-
-/** Day 1 processing: ECHO_MODE replies with the text; otherwise forward to Bitrix24 (interim, replaced by the Day 2/3 pipeline). */
-async function processInbound(deps: Deps, ev: InboundEvent, messageId: string, conversationId: string) {
-  const { cfg, pool, log } = deps;
-  try {
-    if (cfg.ECHO_MODE) {
-      const text = ev.text ?? 'Одоогоор зөвхөн текст мессеж уншиж чадна.';
-      const sent = await deps.sendMeta(ev.platform, ev.externalUserId, text);
-      await q.insertMessage(pool, { conversationId, direction: 'out', sender: 'bot', text, externalMessageId: sent.messageId, route: 'template', status: 'sent' });
-    } else if (ev.text) {
-      const chatId = `${ev.platform}:${ev.externalUserId}`;
-      const res = await deps.bitrix.sendMessage({
-        userId: chatId, name: profileName(ev.platform), chatName: chatName(ev.platform, ev.externalUserId),
-        chatId, messageId: ev.mid, text: ev.text,
-      });
-      const r = res.DATA.RESULT[0];
-      if (!r?.SUCCESS) throw new Error('bitrix send.messages returned SUCCESS=false');
-      if (r.session?.CHAT_ID) await q.setBitrixChatId(pool, conversationId, r.session.CHAT_ID);
-    }
-    await q.setMessageStatus(pool, messageId, 'processed');
-  } catch (e) {
-    log.error({ err: (e as Error).message, platform: ev.platform }, 'processing failed');
-    await q.setMessageStatus(pool, messageId, 'failed', { error: (e as Error).message });
-  }
 }
 
 async function handleAgentMessage(deps: Deps, m: ReturnType<typeof extractAgentMessages>[number]) {

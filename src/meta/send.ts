@@ -1,5 +1,6 @@
 import type { Config } from '../config.js';
 import type { Platform } from './webhook.js';
+import { splitByBytes } from './split.js';
 
 export type SendResult = { messageId: string };
 
@@ -15,7 +16,14 @@ export class MetaSendError extends Error {
  * Instagram (Instagram Login): POST graph.instagram.com/{ver}/{IG_ID}/messages, Bearer IG token.
  */
 export function createMetaSender(cfg: Config, fetchImpl: typeof fetch = fetch) {
+  /** Long text is split (Instagram limit is 1000 bytes; the same limit is applied to Messenger). Returns the last message id. */
   return async function send(platform: Platform, recipientId: string, text: string): Promise<SendResult> {
+    let last: SendResult | undefined;
+    for (const part of splitByBytes(text)) last = await sendOne(platform, recipientId, part);
+    return last ?? sendOne(platform, recipientId, text);
+  };
+
+  async function sendOne(platform: Platform, recipientId: string, text: string): Promise<SendResult> {
     let url: string;
     let token: string | undefined;
     let body: Record<string, unknown>;
@@ -44,6 +52,6 @@ export function createMetaSender(cfg: Config, fetchImpl: typeof fetch = fetch) {
       throw new MetaSendError(json.error?.message ?? `Meta send failed (${res.status})`, res.status, json.error?.code);
     }
     return { messageId: json.message_id };
-  };
+  }
 }
 export type MetaSender = ReturnType<typeof createMetaSender>;

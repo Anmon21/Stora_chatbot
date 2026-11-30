@@ -50,3 +50,48 @@ export async function setBitrixChatId(pool: Pool, conversationId: string, chatId
 export async function touchAgentMessage(pool: Pool, conversationId: string) {
   await pool.query('UPDATE conversations SET last_agent_message_at=now(), updated_at=now() WHERE id=$1', [conversationId]);
 }
+
+export async function getConversation(pool: Pool, id: string): Promise<Conversation> {
+  const r = await pool.query<Conversation>('SELECT * FROM conversations WHERE id=$1', [id]);
+  return r.rows[0]!;
+}
+
+export async function setState(pool: Pool, id: string, state: Conversation['state'], opts: { handoff?: boolean } = {}) {
+  await pool.query(
+    `UPDATE conversations SET state=$2, handoff_at = CASE WHEN $3 THEN now() ELSE handoff_at END, updated_at=now() WHERE id=$1`,
+    [id, state, !!opts.handoff],
+  );
+}
+
+export type HistoryRow = { direction: 'in' | 'out'; sender: 'customer' | 'bot' | 'agent' | 'system'; text: string | null };
+
+/** Last `limit` text messages of a conversation, oldest first. */
+export async function recentMessages(pool: Pool, conversationId: string, limit: number): Promise<HistoryRow[]> {
+  const r = await pool.query<HistoryRow>(
+    `SELECT direction, sender, text FROM (
+       SELECT id, direction, sender, text FROM messages WHERE conversation_id=$1 AND text IS NOT NULL ORDER BY id DESC LIMIT $2
+     ) t ORDER BY id`,
+    [conversationId, limit],
+  );
+  return r.rows;
+}
+
+export type PendingMessage = {
+  id: string; conversation_id: string; platform: Platform; external_user_id: string; external_message_id: string; text: string | null;
+};
+
+/** Inbound messages still `received` after `olderThanSeconds` (crash recovery on startup). */
+export async function pendingInbound(pool: Pool, olderThanSeconds = 60): Promise<PendingMessage[]> {
+  const r = await pool.query<PendingMessage>(
+    `SELECT m.id, m.conversation_id, c.platform, c.external_user_id, m.external_message_id, m.text
+       FROM messages m JOIN conversations c ON c.id = m.conversation_id
+      WHERE m.status='received' AND m.direction='in' AND m.created_at < now() - ($1 || ' seconds')::interval
+      ORDER BY m.id`,
+    [String(olderThanSeconds)],
+  );
+  return r.rows;
+}
+
+export async function setMessageRoute(pool: Pool, id: string, route: string) {
+  await pool.query('UPDATE messages SET route=$2 WHERE id=$1', [id, route]);
+}

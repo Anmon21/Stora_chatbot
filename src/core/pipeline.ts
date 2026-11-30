@@ -1,0 +1,118 @@
+import type { Config } from '../config.js';
+import type { Pool } from '../db/index.js';
+import type { Logger } from '../logger.js';
+import type { MetaSender } from '../meta/send.js';
+import type { BitrixClient } from '../bitrix/client.js';
+import type { Platform } from '../meta/webhook.js';
+import type { OrderService, OrderSummary } from '../orders/types.js';
+import { OrderServiceDown } from '../orders/resilient.js';
+import * as q from '../db/queries.js';
+import { detectIdentifiers } from './identifiers.js';
+import { buildOrderReply, mergeOrders } from './order-reply.js';
+import { T } from './templates.js';
+
+export type PipelineDeps = {
+  cfg: Config; pool: Pool; log: Logger; sendMeta: MetaSender; bitrix: BitrixClient;
+  orders: OrderService; allow: (key: string) => boolean;
+};
+
+export type Inbound = {
+  messageId: string; conversationId: string; platform: Platform; userId: string; mid: string; text: string | null;
+};
+
+/** Bitrix24 user.name allows only letters, spaces, hyphens, apostrophes (max 25 chars): no digits or bullets. */
+export const profileName = (p: Platform) => (p === 'instagram' ? 'Instagram хэрэглэгч' : 'Messenger хэрэглэгч');
+/** The masked id suffix goes in the chat name, which has no such restriction. */
+export const chatName = (p: Platform, userId: string) => `${profileName(p)} ••${userId.slice(-4)}`;
+
+const orderPattern = (cfg: Config) => (cfg.ORDER_NUMBER_REGEX ? new RegExp(cfg.ORDER_NUMBER_REGEX) : undefined);
+
+/** Sends a bot message to the customer and records it. */
+async function say(d: PipelineDeps, i: Inbound, text: string, route: 'template' | 'order_lookup' | 'handoff', meta: Record<string, unknown> = {}) {
+  const sent = await d.sendMeta(i.platform, i.userId, text);
+  await q.insertMessage(d.pool, {
+    conversationId: i.conversationId, direction: 'out', sender: 'bot', text,
+    externalMessageId: sent.messageId, route, status: 'sent', meta,
+  });
+}
+
+async function toBitrix(d: PipelineDeps, i: Inbound, messageId: string, text: string) {
+  const chatId = `${i.platform}:${i.userId}`;
+  const res = await d.bitrix.sendMessage({
+    userId: chatId, name: profileName(i.platform), chatName: chatName(i.platform, i.userId), chatId, messageId, text,
+  });
+  const r = res.DATA.RESULT[0];
+  if (!r?.SUCCESS) throw new Error('bitrix send.messages returned SUCCESS=false');
+  if (r.session?.CHAT_ID) await q.setBitrixChatId(d.pool, i.conversationId, r.session.CHAT_ID);
+}
+
+/** state = human, tell the customer, and send the conversation so far to Bitrix24 as the first message. */
+export async function handoff(d: PipelineDeps, i: Inbound, opts: { announce?: boolean } = {}) {
+  await q.setState(d.pool, i.conversationId, 'human', { handoff: true });
+  if (opts.announce !== false) await say(d, i, T.HANDOFF_OPEN, 'handoff').catch((e) => d.log.error({ err: (e as Error).message }, 'handoff notice failed'));
+  const history = await q.recentMessages(d.pool, i.conversationId, 30);
+  const lines = history.map((m) => `${m.sender === 'customer' ? 'Харилцагч' : m.sender === 'agent' ? 'Ажилтан' : 'Bot'}: ${m.text}`);
+  await toBitrix(d, i, `handoff:${i.conversationId}:${Date.now()}`, ['[Bot-той харилцсан түүх]', ...lines].join('\n'));
+}
+
+async function lookup(d: PipelineDeps, i: Inbound, text: string): Promise<boolean> {
+  const ids = detectIdentifiers(text, orderPattern(d.cfg));
+  if (ids.length === 0) return false;
+  if (ids.length > 1) d.log.warn({ count: ids.length }, 'several identifiers in one message; using the first');
+  const id = ids[0]!;
+  let orders: OrderSummary[];
+  try {
+    // An 8-digit value may be a phone or (if the order format allows) an order number: look up both and merge.
+    const re = orderPattern(d.cfg);
+    const asOrder = id.kind === 'order' || (re !== undefined && re.test(id.value));
+    const lists = await Promise.all([
+      id.kind === 'phone' ? d.orders.findByPhone(id.value) : Promise.resolve([]),
+      asOrder ? d.orders.findByOrderNumber(id.value) : Promise.resolve([]),
+    ]);
+    orders = mergeOrders(...lists);
+  } catch (e) {
+    if (!(e instanceof OrderServiceDown)) throw e;
+    d.log.error({ err: e.message }, 'order service down');
+    await say(d, i, T.ORDER_SERVICE_DOWN, 'template');
+    await handoff(d, i, { announce: false });
+    return true;
+  }
+  await say(d, i, buildOrderReply(orders, id.value), 'order_lookup', { kind: id.kind, results: orders.length });
+  return true;
+}
+
+/** Customer-message pipeline (spec section 6). Day 2: no keyword check or AI yet; other messages go to a human. */
+export async function processInbound(d: PipelineDeps, i: Inbound): Promise<void> {
+  try {
+    if (i.text === null) {
+      await say(d, i, T.NON_TEXT, 'template');
+    } else if (!d.allow(`${i.platform}:${i.userId}`)) {
+      d.log.warn({ platform: i.platform }, 'rate limit exceeded; message ignored');
+    } else {
+      const conv = await q.getConversation(d.pool, i.conversationId);
+      if (conv.state === 'human') {
+        await q.setMessageRoute(d.pool, i.messageId, 'forward');
+        await toBitrix(d, i, i.mid, i.text);
+      } else {
+        if (conv.state === 'closed') await q.setState(d.pool, i.conversationId, 'bot');
+        if (await lookup(d, i, i.text)) await q.setMessageRoute(d.pool, i.messageId, 'order_lookup');
+        else { await q.setMessageRoute(d.pool, i.messageId, 'handoff'); await handoff(d, i); }
+      }
+    }
+    await q.setMessageStatus(d.pool, i.messageId, 'processed');
+  } catch (e) {
+    d.log.error({ err: (e as Error).message, platform: i.platform }, 'processing failed');
+    await q.setMessageStatus(d.pool, i.messageId, 'failed', { error: (e as Error).message });
+  }
+}
+
+/** On startup, reprocess inbound messages stuck in `received` for over a minute. */
+export async function recoverPending(d: PipelineDeps, run: (key: string, f: () => Promise<void>) => Promise<void>): Promise<number> {
+  const rows = await q.pendingInbound(d.pool, 60);
+  for (const r of rows) {
+    void run(r.conversation_id, () => processInbound(d, {
+      messageId: r.id, conversationId: r.conversation_id, platform: r.platform, userId: r.external_user_id, mid: r.external_message_id, text: r.text,
+    }));
+  }
+  return rows.length;
+}

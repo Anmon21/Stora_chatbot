@@ -1,13 +1,12 @@
 import { z } from 'zod';
 
-const bool = z.enum(['true', 'false']).default('false').transform((v) => v === 'true');
-
 const schema = z.object({
   PORT: z.coerce.number().default(3000),
   PUBLIC_BASE_URL: z.string().url(),
   LOG_LEVEL: z.string().default('info'),
   DATABASE_URL: z.string().min(1),
-  ECHO_MODE: bool,
+  // TODO(team): order number regex. Empty = phone numbers only.
+  ORDER_NUMBER_REGEX: z.string().optional().transform((v) => v || undefined).refine((v) => { if (!v) return true; try { new RegExp(v); return true; } catch { return false; } }, 'must be a valid regex'),
 
   META_APP_SECRET: z.string().min(1),
   META_VERIFY_TOKEN: z.string().min(1),

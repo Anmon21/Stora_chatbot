@@ -1,0 +1,128 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import pg from 'pg';
+import { migrate } from '../src/db/migrate.js';
+import { loadConfig } from '../src/config.js';
+import { createLogger } from '../src/logger.js';
+import { processInbound, recoverPending, type Inbound, type PipelineDeps } from '../src/core/pipeline.js';
+import { MockOrderService } from '../src/orders/mock.js';
+import { OrderServiceDown, withTimeoutAndRetry } from '../src/orders/resilient.js';
+import { createRateLimiter } from '../src/core/rate-limit.js';
+import * as q from '../src/db/queries.js';
+
+// Runs only with a throwaway database: TEST_DATABASE_URL=postgres://... npm test
+const url = process.env.TEST_DATABASE_URL;
+const d = url ? describe : describe.skip;
+
+d('pipeline against Postgres (mock Meta and Bitrix24)', () => {
+  const pool = new pg.Pool({ connectionString: url });
+  const sent: string[] = [];
+  const bitrixCalls: Array<{ text: string; messageId: string }> = [];
+  let deps: PipelineDeps;
+  let n = 0;
+
+  const cfg = (extra: Record<string, string> = {}) => loadConfig({
+    PUBLIC_BASE_URL: 'https://bot.example.com', DATABASE_URL: url!, META_APP_SECRET: 's', META_VERIFY_TOKEN: 'v', META_GRAPH_VERSION: 'v27.0',
+    BITRIX_CLIENT_ID: 'local.1', BITRIX_CLIENT_SECRET: 's', BITRIX_DOMAIN: 'x.bitrix24.com', BITRIX_LINE_ID: '5', ...extra,
+  });
+  const mk = (over: Partial<PipelineDeps> = {}): PipelineDeps => ({
+    cfg: cfg(), pool, log: createLogger('silent'),
+    sendMeta: (async (_p: string, _u: string, text: string) => { sent.push(text); return { messageId: `out${++n}` }; }) as any,
+    bitrix: { sendMessage: async (p: any) => { bitrixCalls.push({ text: p.text, messageId: p.messageId }); return { SUCCESS: true, DATA: { RESULT: [{ SUCCESS: true, session: { ID: '1', CHAT_ID: '77' } }] } }; } } as any,
+    orders: new MockOrderService(), allow: () => true, ...over,
+  });
+
+  async function receive(text: string | null, user = 'U1', override?: PipelineDeps): Promise<Inbound> {
+    const conv = await q.upsertConversation(pool, 'messenger', user, new Date());
+    const mid = `mid${++n}`;
+    const id = (await q.insertMessage(pool, { conversationId: conv.id, direction: 'in', sender: 'customer', text, externalMessageId: mid }))!;
+    const inb: Inbound = { messageId: id, conversationId: conv.id, platform: 'messenger', userId: user, mid, text };
+    await processInbound(override ?? deps, inb);
+    return inb;
+  }
+  const state = async (user = 'U1') => (await q.findConversation(pool, 'messenger', user))!.state;
+
+  beforeAll(async () => { await migrate(pool); });
+  afterAll(async () => { await pool.end(); });
+  beforeEach(async () => {
+    await pool.query('TRUNCATE messages, conversations RESTART IDENTITY CASCADE');
+    sent.length = 0; bitrixCalls.length = 0; deps = mk();
+  });
+
+  it('replies with order status for a phone number, no AI, no handoff', async () => {
+    await receive('сайн байна уу 9911 2233 бараа хаана явна');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain('••••4821');
+    expect(sent[0]).not.toContain('SM-');
+    expect(await state()).toBe('bot');
+    expect(bitrixCalls).toHaveLength(0);
+  });
+  it('says not found with the masked query', async () => {
+    await receive('55112233');
+    expect(sent[0]).toContain('••••••33');
+    expect(sent[0]).toContain('олдсонгүй');
+  });
+  it('non-lookup text hands off: notice + history to Bitrix24, state human', async () => {
+    await receive('Танай хураамж хэд вэ?');
+    expect(sent).toEqual(['Таныг ажилтантай холбож байна. Түр хүлээнэ үү.']);
+    expect(await state()).toBe('human');
+    expect(bitrixCalls[0]!.text).toContain('[Bot-той харилцсан түүх]');
+    expect(bitrixCalls[0]!.text).toContain('Харилцагч: Танай хураамж хэд вэ?');
+    const conv = await q.findConversation(pool, 'messenger', 'U1');
+    expect(conv!.bitrix_chat_id).toBe('77');
+  });
+  it('while human, forwards customer messages to Bitrix24 and sends nothing back', async () => {
+    await receive('Танай хураамж хэд вэ?');
+    sent.length = 0; bitrixCalls.length = 0;
+    await receive('99112233');
+    expect(sent).toHaveLength(0);
+    expect(bitrixCalls).toHaveLength(1);
+    expect(bitrixCalls[0]!.text).toBe('99112233');
+  });
+  it('closed returns to bot on the next message', async () => {
+    const c = await q.upsertConversation(pool, 'messenger', 'U1', new Date());
+    await q.setState(pool, c.id, 'closed');
+    await receive('99112233');
+    expect(sent[0]).toContain('••••4821');
+    expect(await state()).toBe('bot');
+  });
+  it('non-text gets the NON_TEXT template', async () => {
+    await receive(null);
+    expect(sent[0]).toContain('зөвхөн текст');
+    expect(await state()).toBe('bot');
+  });
+  it('rate limit: stops silently', async () => {
+    await receive('99112233', 'U1', mk({ allow: createRateLimiter(1, 60_000) }));
+    sent.length = 0;
+    const limited = mk({ allow: () => false });
+    await receive('99112233', 'U1', limited);
+    expect(sent).toHaveLength(0);
+  });
+  it('order service down: template, then handoff without the generic notice', async () => {
+    const hang = () => new Promise<never>(() => {});
+    await receive('99112233', 'U1', mk({ orders: withTimeoutAndRetry({ findByPhone: hang, findByOrderNumber: hang }, 20) }));
+    expect(sent).toEqual(['Захиалгын мэдээллийг одоо шалгах боломжгүй байна. Таныг ажилтантай холбож байна.']);
+    expect(await state()).toBe('human');
+    expect(bitrixCalls).toHaveLength(1);
+    expect(OrderServiceDown).toBeDefined();
+  });
+  it('duplicate external_message_id is stored once', async () => {
+    const c = await q.upsertConversation(pool, 'messenger', 'U1', new Date());
+    const a = await q.insertMessage(pool, { conversationId: c.id, direction: 'in', sender: 'customer', text: 'x', externalMessageId: 'dup' });
+    const b = await q.insertMessage(pool, { conversationId: c.id, direction: 'in', sender: 'customer', text: 'x', externalMessageId: 'dup' });
+    expect(a).not.toBeNull();
+    expect(b).toBeNull();
+  });
+  it('recovery reprocesses stale received messages only', async () => {
+    const c = await q.upsertConversation(pool, 'messenger', 'U9', new Date());
+    await q.insertMessage(pool, { conversationId: c.id, direction: 'in', sender: 'customer', text: '99112233', externalMessageId: 'old' });
+    await q.insertMessage(pool, { conversationId: c.id, direction: 'in', sender: 'customer', text: '99112233', externalMessageId: 'fresh' });
+    await pool.query(`UPDATE messages SET created_at = now() - interval '5 minutes' WHERE external_message_id='old'`);
+    const tasks: Array<Promise<void>> = [];
+    const count = await recoverPending(deps, (_k, f) => { const p = f(); tasks.push(p); return p; });
+    await Promise.all(tasks);
+    expect(count).toBe(1);
+    expect(sent).toHaveLength(1);
+    const st = await pool.query(`SELECT external_message_id, status FROM messages WHERE direction='in' ORDER BY id`);
+    expect(st.rows).toEqual([{ external_message_id: 'old', status: 'processed' }, { external_message_id: 'fresh', status: 'received' }]);
+  });
+});

@@ -329,12 +329,12 @@ Keep these in one file so non-developers can edit them.
 
 ### Day 2: conversations and order lookup
 
-- [ ] Full data model; deduplication; asynchronous processing with recovery on startup
-- [ ] State machine (`bot` / `human` / `closed`)
-- [ ] `detectIdentifiers` + all unit tests in 7.1
-- [ ] `OrderService` interface, `MockOrderService`, `HttpOrderService` (if the contract is available)
-- [ ] Templates, masking, several orders, nothing found, service down
-- [ ] Remove `ECHO_MODE`
+- [x] Full data model; deduplication; asynchronous processing with recovery on startup. *Schema was already complete from Day 1. Added per-conversation serial queue, `recoverPending` (stale `received` rows, run at startup).*
+- [x] State machine (`bot` / `human` / `closed`). *In `src/core/pipeline.ts`; `closed` → `bot` on the next message; `human` forwards to Bitrix24. Return-to-bot timeout and `OnImConnectorDialogFinish` are Day 3.*
+- [x] `detectIdentifiers` + all unit tests in 7.1
+- [x] `OrderService` interface, `MockOrderService`; timeout 5 s + 1 retry wrapper. *`HttpOrderService` NOT written: no API contract (`TODO(team)`).*
+- [x] Templates, masking, several orders, nothing found, service down
+- [x] Remove `ECHO_MODE`
 
 **Acceptance:** unit tests pass; 20 test inputs sent from a tester account get correct replies.
 
@@ -483,3 +483,27 @@ Requested to close the gaps from the first (haiku) pass. Three opus agents ran i
 - Day 2/3: split replies over 1000 bytes (Instagram); fetch customer name via the profile endpoint.
 - Day 3: verify the HUMAN_AGENT tag with a live call; choose the close event; test sending history as the first message; test whether a closed session reopens.
 - Day 4: alert if webhook failures approach 1 hour (Meta unsubscribes the app); keep Meta webhook responses well under 5 seconds; App Review pack should cover `pages_messaging`, `instagram_business_manage_messages` and optionally Human Agent, with a screencast per permission and test instructions (and a bot reply within 30 seconds).
+
+### Day 2 (2026-11-30)
+
+**Changed**
+- New: `src/core/{identifiers,templates,order-reply,pipeline,rate-limit,keyed-queue}.ts`, `src/orders/{types,mock,resilient}.ts`, `src/meta/split.ts`.
+- `server.ts` now calls the pipeline (the Day 1 echo/forward code is gone). `ECHO_MODE` removed from config and `.env.example`; `ORDER_NUMBER_REGEX` added (optional).
+- Pipeline order: non-text → `NON_TEXT`; rate limit (10 / 60 s per user, silent drop); `human` → forward; `closed` → `bot`; number found → lookup → template; **anything else → handoff** (the spec's default while there is no FAQ/AI; the Day 3 keyword check and LLM slot in before this step).
+- Handoff (basic): `state=human`, `HANDOFF_OPEN`, conversation history sent to Bitrix24 as `[Bot-той харилцсан түүх]`. Working-hours variant is Day 3.
+- Order service down → `ORDER_SERVICE_DOWN` and handoff (no second notice).
+- Replies split at 1000 bytes (Instagram limit) in the Meta sender; closes the Day 1 open item.
+- Identifier detection: digits inside a configured order-number match are not also reported as a phone.
+
+**Tested**
+- Typecheck and build clean. 41 unit tests plus 10 integration tests against a throwaway Postgres (Meta and Bitrix24 mocked): lookup reply, not found, handoff with history, forwarding while `human`, closed→bot, non-text, rate limit, order service down, duplicate `mid`, startup recovery. 51 pass. Integration tests run only when `TEST_DATABASE_URL` is set.
+
+**Not verified**
+- Acceptance "20 test inputs from a tester account": needs Meta credentials and a public HTTPS URL.
+- `HttpOrderService` (no contract); order status text is the raw backend value (mapping table is `TODO(team)`, no warning is logged yet).
+- Messages longer than 1000 bytes were only unit-tested, never sent to Meta.
+
+**Blocked / needs team input**
+- Order number regex, Order API contract, status mapping table (all `TODO(team)`); Meta/Bitrix24 credentials (Day 1 items still open).
+
+**Next (Day 3)**: `LlmClient` + prompt + zod fallback, keyword check, working hours, agent replies with 24h/7d logic, return-to-bot (`OnImConnectorDialogFinish` or timeout).
