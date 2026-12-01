@@ -32,16 +32,20 @@ const schema = z.object({
   WORK_TZ: tz.default('Asia/Ulaanbaatar'),
   RETURN_TO_BOT_HOURS: z.coerce.number().positive().default(12),
 
-  // TODO(team): providers/models to compare. Unset LLM_PROVIDER = no AI step (every non-lookup question goes to a human).
-  LLM_PROVIDER: z.preprocess((v) => (v === '' ? undefined : v), z.enum(['anthropic', 'openai']).optional()),
+  // TODO(team): Gemini models to compare. Unset GEMINI_API_KEY or LLM_MODEL = no AI step (every non-lookup question goes to a human).
+  GEMINI_API_KEY: z.string().optional(),
   LLM_MODEL: z.string().optional(),
-  ANTHROPIC_API_KEY: z.string().optional(),
-  OPENAI_API_KEY: z.string().optional(),
+  LLM_THINKING_LEVEL: z.preprocess((v) => (v === '' ? undefined : v), z.enum(['minimal', 'low', 'medium', 'high']).default('minimal')),
   LLM_TIMEOUT_MS: z.coerce.number().int().positive().default(15000),
-  LLM_MAX_TOKENS: z.coerce.number().int().positive().default(300),
+  LLM_MAX_TOKENS: z.coerce.number().int().positive().default(1024),
   FAQ_PATH: z.string().default('content/faq.md'),
 
   BITRIX_CONNECTOR_ID: z.string().regex(/^[a-z0-9_]+$/).default('stora_chatbot'),
+}).superRefine((c, ctx) => {
+  // These models reject `minimal`: without this check every AI call would fail and every chat would go to a human.
+  if (c.LLM_THINKING_LEVEL === 'minimal' && /^gemini-(3\.8-flash|4-)/.test(c.LLM_MODEL ?? '')) {
+    ctx.addIssue({ code: 'custom', path: ['LLM_THINKING_LEVEL'], message: `"minimal" is not supported by ${c.LLM_MODEL}: use low, medium or high` });
+  }
 });
 
 export type Config = z.infer<typeof schema>;

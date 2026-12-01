@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createLlmClient, type LlmClient, type LlmMessage } from '../src/llm/client.js';
+import { createLlmClient, LlmHttpError, type LlmClient, type LlmConfig, type LlmMessage } from '../src/llm/client.js';
 import { buildSystemPrompt, redactForLlm } from '../src/llm/prompt.js';
 import { askAi, parseLlmReply } from '../src/llm/answer.js';
-import type { Config } from '../src/config.js';
 import type { HistoryRow } from '../src/db/queries.js';
 
 const fake = (text: string | Error) => {
@@ -56,6 +55,10 @@ describe('askAi', () => {
   });
   it('hands off on invalid output', async () => expect(await askAi(fake('oops').client, 'faq', [], 'q')).toMatchObject({ kind: 'handoff', reason: 'invalid' }));
   it('hands off when the client throws', async () => expect(await askAi(fake(new Error('timeout')).client, 'faq', [], 'q')).toMatchObject({ kind: 'handoff', reason: 'error' }));
+  it('meta includes thoughtTokens and finishReason', async () => {
+    const client: LlmClient = { async complete() { return { text: '', model: 'm1', latencyMs: 1, thoughtTokens: 6, finishReason: 'MAX_TOKENS' }; } };
+    expect(await askAi(client, 'faq', [], 'q')).toMatchObject({ kind: 'handoff', reason: 'invalid', meta: { thoughtTokens: 6, finishReason: 'MAX_TOKENS' } });
+  });
   it('sends at most the last 6 history rows plus the current message, with mapped roles', async () => {
     const { client, calls } = fake(ok);
     const hist: HistoryRow[] = Array.from({ length: 9 }, (_, n) => ({ direction: n % 2 ? 'out' : 'in', sender: n % 2 ? 'bot' : 'customer', text: `m${n}` }));
@@ -73,32 +76,71 @@ describe('askAi', () => {
 });
 
 describe('createLlmClient', () => {
-  const base = { LLM_TIMEOUT_MS: 1000, LLM_MAX_TOKENS: 300, LLM_MODEL: 'test-model' } as unknown as Config;
-  it('returns null when no provider, key or model is configured', () => {
-    expect(createLlmClient(base)).toBeNull();
-    expect(createLlmClient({ ...base, LLM_PROVIDER: 'anthropic' } as Config)).toBeNull();
-    expect(createLlmClient({ ...base, LLM_PROVIDER: 'openai', OPENAI_API_KEY: 'k', LLM_MODEL: undefined } as Config)).toBeNull();
-  });
-  it('maps an Anthropic response', async () => {
-    const f = vi.fn(async () => new Response(JSON.stringify({ content: [{ type: 'text', text: 'hi' }], usage: { input_tokens: 3, output_tokens: 4 } }), { status: 200 }));
-    const c = createLlmClient({ ...base, LLM_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: 'k' } as Config, f as unknown as typeof fetch)!;
-    const r = await c.complete('sys', [{ role: 'user', content: 'q' }]);
-    expect(r).toMatchObject({ text: 'hi', model: 'test-model', inputTokens: 3, outputTokens: 4 });
+  const base: LlmConfig = { GEMINI_API_KEY: 'k', LLM_MODEL: 'test-model', LLM_THINKING_LEVEL: 'minimal', LLM_TIMEOUT_MS: 1000, LLM_MAX_TOKENS: 1024 };
+  const respond = (body: unknown, status = 200) => vi.fn(async () => new Response(JSON.stringify(body), { status }));
+  const client = (f: ReturnType<typeof respond>) => createLlmClient(base, f as unknown as typeof fetch)!;
+  const sent = (f: ReturnType<typeof respond>) => {
     const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe('https://api.anthropic.com/v1/messages');
-    expect(JSON.parse(init.body as string)).toMatchObject({ model: 'test-model', max_tokens: 300, system: 'sys' });
+    return { url, init, headers: init.headers as Record<string, string>, body: JSON.parse(init.body as string) };
+  };
+  const candidate = (finishReason: string, parts: unknown[]) => ({ candidates: [{ content: { role: 'model', parts }, finishReason }] });
+
+  it('returns null without a key or a model', () => {
+    expect(createLlmClient({ ...base, GEMINI_API_KEY: undefined })).toBeNull();
+    expect(createLlmClient({ ...base, GEMINI_API_KEY: '' })).toBeNull();
+    expect(createLlmClient({ ...base, LLM_MODEL: undefined })).toBeNull();
+    expect(createLlmClient({ ...base, LLM_MODEL: '' })).toBeNull();
   });
-  it('maps an OpenAI response', async () => {
-    const f = vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: 'yo' } }], usage: { prompt_tokens: 1, completion_tokens: 2 } }), { status: 200 }));
-    const c = createLlmClient({ ...base, LLM_PROVIDER: 'openai', OPENAI_API_KEY: 'k' } as Config, f as unknown as typeof fetch)!;
-    expect(await c.complete('sys', [{ role: 'user', content: 'q' }])).toMatchObject({ text: 'yo', inputTokens: 1, outputTokens: 2 });
-    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe('https://api.openai.com/v1/chat/completions');
-    expect(JSON.parse(init.body as string).messages[0]).toEqual({ role: 'system', content: 'sys' });
+  it('sends the generateContent request', async () => {
+    const f = respond(candidate('STOP', [{ text: ok }]));
+    await client(f).complete('sys', [{ role: 'user', content: 'q' }]);
+    const { url, init, headers, body } = sent(f);
+    expect(url).toBe('https://generativelanguage.googleapis.com/v1beta/models/test-model:generateContent');
+    expect(url).not.toContain('k=');
+    expect(init.method).toBe('POST');
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    expect(headers).toEqual({ 'content-type': 'application/json', 'x-goog-api-key': 'k' });
+    expect(body).toEqual({
+      systemInstruction: { parts: [{ text: 'sys' }] },
+      contents: [{ role: 'user', parts: [{ text: 'q' }] }],
+      generationConfig: {
+        maxOutputTokens: 1024,
+        thinkingConfig: { thinkingLevel: 'minimal' },
+        responseFormat: { text: { mimeType: 'APPLICATION_JSON', schema: { type: 'object', properties: { reply: { type: 'string' }, needs_human: { type: 'boolean' } }, required: ['reply', 'needs_human'] } } },
+      },
+    });
   });
-  it('throws on an HTTP error', async () => {
-    const f = vi.fn(async () => new Response('{}', { status: 500 }));
-    const c = createLlmClient({ ...base, LLM_PROVIDER: 'openai', OPENAI_API_KEY: 'k' } as Config, f as unknown as typeof fetch)!;
-    await expect(c.complete('s', [])).rejects.toThrow(/500/);
+  it('maps text and usage, skipping thought parts', async () => {
+    const f = respond({
+      ...candidate('STOP', [{ text: 'thinking...', thought: true }, { text: 'hel' }, { text: 'lo' }]),
+      usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 4, thoughtsTokenCount: 6 },
+    });
+    expect(await client(f).complete('sys', [{ role: 'user', content: 'q' }])).toEqual({
+      text: 'hello', model: 'test-model', latencyMs: expect.any(Number), inputTokens: 3, outputTokens: 4, thoughtTokens: 6, finishReason: 'STOP',
+    });
+  });
+  it('merges consecutive turns and starts with user', async () => {
+    const f = respond(candidate('STOP', [{ text: ok }]));
+    const turn = (role: LlmMessage['role'], content: string): LlmMessage => ({ role, content });
+    await client(f).complete('sys', [turn('assistant', 'a'), turn('user', 'b'), turn('user', 'c'), turn('assistant', 'd'), turn('assistant', 'e'), turn('user', 'f')]);
+    expect(sent(f).body.contents).toEqual([
+      { role: 'user', parts: [{ text: 'b\nc' }] },
+      { role: 'model', parts: [{ text: 'd\ne' }] },
+      { role: 'user', parts: [{ text: 'f' }] },
+    ]);
+  });
+  it('returns empty text for any finish reason but STOP', async () => {
+    const f = respond({ ...candidate('MAX_TOKENS', [{ text: ok }]), usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 4, thoughtsTokenCount: 6 } });
+    expect(await client(f).complete('sys', [{ role: 'user', content: 'q' }])).toMatchObject({ text: '', finishReason: 'MAX_TOKENS', inputTokens: 3, outputTokens: 4, thoughtTokens: 6 });
+  });
+  it('returns empty text for a blocked prompt', async () => {
+    const f = respond({ promptFeedback: { blockReason: 'SAFETY' } });
+    expect(await client(f).complete('sys', [{ role: 'user', content: 'q' }])).toMatchObject({ text: '', finishReason: 'BLOCKED:SAFETY' });
+  });
+  it('throws LlmHttpError with the status on 429', async () => {
+    const f = respond({ error: { message: 'echoed prompt text' } }, 429);
+    const err = await client(f).complete('sys', [{ role: 'user', content: 'q' }]).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(LlmHttpError);
+    expect(err).toMatchObject({ status: 429, message: 'LLM request failed (429)' });
   });
 });

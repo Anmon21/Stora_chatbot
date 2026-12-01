@@ -27,7 +27,7 @@ const run = createKeyedQueue();
 const llm = createLlmClient(cfg);
 // content/faq.md is TODO(team). Without it (or without LLM settings) every non-lookup question goes to a human.
 const faq = await readFile(cfg.FAQ_PATH, 'utf8').then((t) => t.trim() || null).catch(() => null);
-if (!llm) log.warn('AI step disabled: set LLM_PROVIDER, LLM_MODEL and the provider API key to enable it');
+if (!llm) log.warn('AI step disabled: set GEMINI_API_KEY and LLM_MODEL to enable it');
 if (!faq) log.warn({ path: cfg.FAQ_PATH }, 'FAQ missing or empty: every non-lookup question will be handed to a human');
 const deps = { cfg, pool, log, sendMeta: createMetaSender(cfg), bitrix, orders, allow: createRateLimiter(10, 60_000), llm, faq, run };
 const app = buildServer(deps);

@@ -28,7 +28,10 @@ export async function askAi(llm: LlmClient, faq: string, history: HistoryRow[], 
   messages.push({ role: 'user', content: redactForLlm(text, orderRegex) });
   try {
     const res = await llm.complete(buildSystemPrompt(faq), messages);
-    const meta = { model: res.model, latencyMs: res.latencyMs, inputTokens: res.inputTokens, outputTokens: res.outputTokens };
+    const meta = {
+      model: res.model, latencyMs: res.latencyMs, finishReason: res.finishReason,
+      inputTokens: res.inputTokens, outputTokens: res.outputTokens, thoughtTokens: res.thoughtTokens,
+    };
     const parsed = parseLlmReply(res.text);
     if (!parsed) return { kind: 'handoff', reason: 'invalid', meta };
     if (parsed.needs_human) return { kind: 'handoff', reason: 'needs_human', meta };
