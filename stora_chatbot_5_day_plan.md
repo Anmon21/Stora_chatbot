@@ -350,11 +350,11 @@ Keep these in one file so non-developers can edit them.
 
 ### Day 4: evaluation, hardening, deployment
 
-- [ ] `scripts/eval-llm.ts`: runs `eval/questions.jsonl` against both models; reports answer accuracy, needs_human accuracy, latency and estimated cost per 1,000 messages. A human reviews the answers; the script doesn't grade free text on its own.
-- [ ] Integration tests with mocked Meta, Bitrix24 and Order API, including duplicate events, invalid signatures, invalid LLM JSON and Order API timeouts
-- [ ] Rate limiting; timeouts on every outbound call; error alerts sent to `ALERT_WEBHOOK_URL`
+- [x] `scripts/eval-llm.ts`: runs `eval/questions.jsonl` against both models; reports answer accuracy, needs_human accuracy, latency and estimated cost per 1,000 messages. A human reviews the answers; the script doesn't grade free text on its own. *Written for two Gemini models and tested with fakes. Answer accuracy is a blank column for a person. No real report: no key, FAQ or questions.*
+- [x] Integration tests with mocked Meta, Bitrix24 and Order API, including duplicate events, invalid signatures, invalid LLM JSON and Order API timeouts. *Run locally against a throwaway Postgres, not on a deployed server.*
+- [x] Rate limiting; timeouts on every outbound call; error alerts sent to `ALERT_WEBHOOK_URL`. *Rate limit from Day 2; every outbound HTTP call has a timeout (database queries have a connection timeout only). Alerts never sent to a real receiver.*
 - [ ] Deploy to the VPS with HTTPS
-- [ ] `docs/app-review.md`: use-case description and step-by-step test instructions for Meta reviewers. The owner records the screencast and submits.
+- [x] `docs/app-review.md`: use-case description and step-by-step test instructions for Meta reviewers. The owner records the screencast and submits. *Written, Messenger only. Contains `TODO(team)` values and lists unmet requirements; not ready to submit.*
 
 **Acceptance:** all tests pass on the deployed server, the evaluation report is produced, and the App Review documentation is ready.
 
@@ -545,3 +545,49 @@ Requested to close the gaps from the first (haiku) pass. Three opus agents ran i
 - Closed-hours notice always names `WORK_OPEN`, not the next working day (Saturday evening, Sunday).
 - Anthropic may reject a history starting with an assistant turn (falls back to handoff).
 - Idle sweep also closes unanswered `human` chats after 12 h (night/weekend); an agent reply reopens them.
+
+### Day 4 (2026-12-01)
+
+**Changed**
+- Team decisions (2026-12-01): Google Gemini replaces the spec's two providers (8.1 and 12); the Gemini **free tier** is used for testing with fictional data only (overrides "paid tiers only"; switch to paid before real customers); Instagram is deferred. Design: `docs/superpowers/specs/2026-12-01-day-4-design.md`.
+- AI: one Gemini `generateContent` client in `src/llm/client.ts`; `LLM_PROVIDER` and the Anthropic/OpenAI keys replaced by `GEMINI_API_KEY`; new `LLM_THINKING_LEVEL`; `LLM_MAX_TOKENS` default 1024. Any finish reason other than `STOP`, or a blocked prompt, hands off.
+- Day 3 deferred fixes: history for batched messages; an agent reply stuck in `received` is sent on redelivery. Also, a failed delivery-status call after a successful send no longer reports the reply as undelivered.
+- Alerts (`src/core/alerts.ts`, `ALERT_WEBHOOK_URL`, one per kind per 15 minutes); `/health` checks the database; 5 s database connection timeout; junk requests to the webhook and install routes get a 4xx instead of a 500.
+- Retention: message text older than `RETENTION_DAYS` (90) is deleted at startup and daily.
+- Evaluation: `scripts/eval-llm.ts` + `eval-lib.ts` compare `gemini-3.5-flash-lite` and `gemini-3.8-flash`; an existing report is never overwritten; `eval/questions.jsonl` is gitignored.
+- Deployment: the Docker build no longer fails on a clean clone (`content/` was missing); `content/` is mounted; Caddy receives `PUBLIC_HOST`; app health check; `.dockerignore`; the setup script is built into the image; `docs/deploy.md` (including restore into a new database and a check of the Bitrix24 line before setup).
+- `docs/app-review.md` (Messenger only).
+
+**Tested**
+- Final run: typecheck and build clean; 277 tests in 19 files pass with the throwaway Postgres, none skipped (Meta, Bitrix24, Order API and Gemini faked). New tests cover bad Meta signature, bad Bitrix24 token, duplicate delivery, hanging Order API, invalid or cut-off Gemini output and a Gemini 429.
+- `docker build` succeeds; the image runs as `node` and holds no `.env`.
+- Local Docker smoke test only (Task 7, fake `.env`, `localhost`): `docker compose up` healthy, `/health` over Caddy's internal certificate, webhook handshake, install rejections, database outage, backup and restore. This closes the Day 1 item "`docker-compose up` end to end" locally.
+- The App Review test messages for greeting, order lookup, `ажилтан` and agent replies (under 24 h, 30 h, 8 days) were replayed through the pipeline with fakes and no AI.
+
+**Not verified**
+- **Nothing ran live** against Gemini, Meta or Bitrix24: request and response shapes, the HUMAN_AGENT tag, install, setup script, dialog-finish event and `[SYSTEM]` notice.
+- **VPS deploy not done** (no server or domain): no DNS, firewall, public certificate, or run on Linux; update and rollback steps not run; no load test; alerts never reached a real receiver; the daily retention repeat was not waited for.
+- No real evaluation report; the AI has only run against fakes (no FAQ).
+- Meta requirements in `docs/app-review.md` are model summaries of the docs; some pages conflict or were not read (listed there).
+- Reply time against Meta's 30 seconds never measured; timeouts on a handoff path can add up to 40-50 s.
+
+**Day 4 status:** the code and documents are written and tested against fakes. The acceptance ("all tests pass on the deployed server, the evaluation report is produced, and the App Review documentation is ready") is **NOT met**: there is no deployed server and no evaluation report. The App Review documentation is written, but the submission is not ready.
+
+**Blocked / needs team input**
+- VPS, domain and access; Meta and Bitrix24 credentials (Day 1 acceptance still open); Gemini API key and model choice; `content/faq.md`; `eval/questions.jsonl`.
+- Order API contract, order number regex, status mapping; working hours, return timeout and keyword list confirmation.
+- App Review: Business Verification; privacy policy hosting URL; Terms of Service URL; app icon; Page name, support contact and response setting; app settings; who staffs the test line; whether to submit with mock order data; `pages_read_engagement` and `business_management`; the other `TODO(team)` items in `docs/app-review.md`.
+- Product gaps found while writing it (no code or privacy page changes made): no bot disclosure; no opt-out handling; no welcome message (a greeting may go to staff, after which the bot is silent); `docs/privacy.html` does not mention free-tier AI use, says tokens are only in server configuration (Bitrix24 tokens are in the database), and promises lookup by name that the bot's data cannot do (no deletion tool).
+- Google's terms bar apps "likely accessed" by under-18s: team to check.
+
+**Open deferred minors (Day 4 reviews)**
+- Fix before server use: `docs/deploy.md` should say to continue after a restore only if `RESTORED` printed, and not to delete `stora_old` after `RESTORE FAILED`. Candidate fix: `bitrix-setup` can rotate the refresh token while the app caches the old one (`src/bitrix/client.ts` should reload before refreshing).
+- AI and eval: `LLM_MODEL=models/...` doubles the URL path and skips the thinking-level check; the summary does not count faulty handoffs; the report lacks caveats (3.8-flash price doubles 2027-01-01, no history in input cost, cost per model call, latency excludes failures); an all-failed run exits 0; keyword/lookup rows count in accuracy; an exhausted quota makes runs slow and an interrupted run writes nothing; any `lstat` error reads as "already exists"; only `eval/report-*.md` is gitignored; CLI tests use the 5 s default timeout.
+- Messages: 3+ batched messages give history order q1,q2,r1,r2,q3; startup recovery history may include replies without their questions; stuck-reply recovery needs Bitrix24 to redeliver (no startup sweep); claiming a stuck reply rewrites `created_at`; a failed `sent` write can cause a resend; an Order API outage handoff is recorded as `order_lookup`.
+- Alerts and logs: unthrottled warning when no alert URL; 4xx errors and the new `bad json` rejections are not logged; no alert for failed dialog-finish close, AI reply send, handoff notice or `[SYSTEM]` notice.
+- Retention: an inbound row stuck in `received` keeps its text (and may be answered months late); no upper bound on `RETENTION_DAYS`; stored Meta/Bitrix error strings are never purged; text can outlive 90 days by about 24 h, and longer in backups and Bitrix24.
+- Deploy guide: mark `imopenlines.config.*` as summary-based; say the free-tier key is for fictional questions only (eval section); "daily" backup has no schedule and prunes after a failure; post-restart log check can false-pass; untracked `content/faq.md` vs `git pull`; Docker log rotation; `umask 022` before clone (077 untested); require a recent Docker Engine; blank `POSTGRES_PASSWORD` becomes `stora`.
+- Tests: `server.int.test.ts` `vi.waitFor` uses the 1 s default (possible flake).
+- Still open from Day 3: no `HUMAN_AGENT` retry on Meta error 10; empty agent messages fail with a misleading notice; `notifyAgent` ignores `SUCCESS=false`; order codes under 6 digits reach the AI while the regex is unset; closed-hours notice names only the opening time; the idle sweep closes unanswered chats.
+
+**Next (Day 5)**: merge `day-4`; with a server and credentials, deploy and run the Day 1, 3 and 4 acceptance checks; then `scripts/conversation.ts`, `scripts/daily-report.ts`, pilot fixes and `docs/runbook.md`.
