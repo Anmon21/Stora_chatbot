@@ -28,7 +28,11 @@ async function notifyAgent(d: AgentReplyDeps, platform: Platform, userId: string
   }
 }
 
-/** Agent reply from Bitrix24 → Meta, with the 24h / 7d / expired window logic (spec 9.3). */
+/**
+ * Agent reply from Bitrix24 → Meta, with the 24h / 7d / expired window logic (spec 9.3).
+ * A redelivered event resends a reply stuck in `received`, so delivery is at-least-once: a crash between the Meta send
+ * and the status update sends the reply again.
+ */
 export async function handleAgentMessage(d: AgentReplyDeps, m: AgentMessage): Promise<void> {
   const i = m.externalChatId.indexOf(':');
   const platform = m.externalChatId.slice(0, i) as Platform;
@@ -37,9 +41,10 @@ export async function handleAgentMessage(d: AgentReplyDeps, m: AgentMessage): Pr
   const conv = await q.findConversation(d.pool, platform, userId);
   if (!conv) { d.log.warn('agent message for unknown conversation'); return; }
   const text = stripBb(m.text);
-  const rowId = await q.insertMessage(d.pool, {
-    conversationId: conv.id, direction: 'out', sender: 'agent', text, externalMessageId: `bx:${m.bitrixMessageId}`, route: 'forward', status: 'received',
-  });
+  const externalMessageId = `bx:${m.bitrixMessageId}`;
+  const rowId = (await q.insertMessage(d.pool, {
+    conversationId: conv.id, direction: 'out', sender: 'agent', text, externalMessageId, route: 'forward', status: 'received',
+  })) ?? (await q.claimStaleAgentRow(d.pool, externalMessageId));
   if (!rowId) return; // duplicate event
 
   const window = sendWindow(conv.last_customer_message_at, (d.now ?? (() => new Date()))());

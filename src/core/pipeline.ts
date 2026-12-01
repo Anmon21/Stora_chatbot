@@ -17,7 +17,7 @@ import type { LlmClient } from '../llm/client.js';
 export type PipelineDeps = {
   cfg: Config; pool: Pool; log: Logger; sendMeta: MetaSender; bitrix: BitrixClient;
   orders: OrderService; allow: (key: string) => boolean;
-  /** null = AI disabled (no provider/key/model) */ llm: LlmClient | null;
+  /** null = AI disabled (no key/model) */ llm: LlmClient | null;
   /** FAQ text; null = no FAQ, so every non-lookup question goes to a human */ faq: string | null;
   now?: () => Date;
 };
@@ -100,8 +100,8 @@ async function answer(d: PipelineDeps, i: Inbound, text: string): Promise<'order
   }
   if (await lookup(d, i, text)) return 'order_lookup';
   if (d.llm && d.faq) {
-    // History excludes the current message (already stored), which askAi appends itself.
-    const history = (await q.recentMessages(d.pool, i.conversationId, 7)).slice(0, -1);
+    // History excludes the current message (already stored), which askAi appends itself, and any queued behind it.
+    const history = await q.recentMessages(d.pool, i.conversationId, 6, { beforeInbound: i.messageId });
     const out = await askAi(d.llm, d.faq, history, text, orderPattern(d.cfg));
     if (out.kind === 'reply') {
       try {

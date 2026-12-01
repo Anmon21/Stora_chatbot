@@ -39,6 +39,20 @@ export async function insertMessage(pool: Pool, m: {
   return r.rows[0]?.id ?? null;
 }
 
+/**
+ * Takes over an agent reply left in `received` for over `olderThanSeconds`; returns its id, else null. The single UPDATE
+ * restarts the row's age, so of several simultaneous redeliveries only one gets it.
+ */
+export async function claimStaleAgentRow(pool: Pool, externalMessageId: string, olderThanSeconds = 60): Promise<string | null> {
+  const r = await pool.query<{ id: string }>(
+    `UPDATE messages SET created_at=now()
+      WHERE external_message_id=$1 AND sender='agent' AND status='received' AND created_at < now() - ($2 * interval '1 second')
+      RETURNING id`,
+    [externalMessageId, olderThanSeconds],
+  );
+  return r.rows[0]?.id ?? null;
+}
+
 export async function setMessageStatus(pool: Pool, id: string, status: 'processed' | 'sent' | 'failed', meta?: Record<string, unknown>) {
   await pool.query(`UPDATE messages SET status=$2, meta_json = meta_json || $3::jsonb WHERE id=$1`, [id, status, meta ?? {}]);
 }
@@ -66,13 +80,19 @@ export async function setState(pool: Pool, id: string, state: Conversation['stat
 
 export type HistoryRow = { direction: 'in' | 'out'; sender: 'customer' | 'bot' | 'agent' | 'system'; text: string | null };
 
-/** Last `limit` text messages of a conversation, oldest first. */
-export async function recentMessages(pool: Pool, conversationId: string, limit: number): Promise<HistoryRow[]> {
+/**
+ * Last `limit` text messages of a conversation, oldest first. `beforeInbound` leaves out inbound rows with that id or a
+ * later one (the message being processed and those still queued behind it); outbound rows are kept whatever their id,
+ * since the reply to an earlier message of a batch is stored after the later messages.
+ */
+export async function recentMessages(pool: Pool, conversationId: string, limit: number, opts: { beforeInbound?: string } = {}): Promise<HistoryRow[]> {
   const r = await pool.query<HistoryRow>(
     `SELECT direction, sender, text FROM (
-       SELECT id, direction, sender, text FROM messages WHERE conversation_id=$1 AND text IS NOT NULL ORDER BY id DESC LIMIT $2
+       SELECT id, direction, sender, text FROM messages
+        WHERE conversation_id=$1 AND text IS NOT NULL AND ($3::bigint IS NULL OR direction <> 'in' OR id < $3::bigint)
+        ORDER BY id DESC LIMIT $2
      ) t ORDER BY id`,
-    [conversationId, limit],
+    [conversationId, limit, opts.beforeInbound ?? null],
   );
   return r.rows;
 }

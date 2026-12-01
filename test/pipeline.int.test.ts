@@ -161,6 +161,20 @@ d('pipeline against Postgres (mock Meta and Bitrix24)', () => {
       await receive('Хураамж хэд вэ?', 'U1', mk({ llm, faq: FAQ }));
       expect(seen[0]).toEqual(['Хураамж хэд вэ?']);
     });
+    it('batched messages: each AI call sees earlier turns and its own message once', async () => {
+      const seen: string[][] = [];
+      const llm: LlmClient = { async complete(_s, m) { seen.push(m.map((x) => x.content)); return { text: `{"reply":"reply ${seen.length}","needs_human":false}`, model: 'm', latencyMs: 1 }; } };
+      // One webhook POST: both messages are stored before either is processed.
+      const conv = await q.upsertConversation(pool, 'messenger', 'U1', new Date());
+      const batch: Inbound[] = [];
+      for (const text of ['q1', 'q2']) {
+        const mid = `mid-${text}`;
+        const messageId = (await q.insertMessage(pool, { conversationId: conv.id, direction: 'in', sender: 'customer', text, externalMessageId: mid, status: 'received' }))!;
+        batch.push({ messageId, conversationId: conv.id, platform: 'messenger', userId: 'U1', mid, text });
+      }
+      for (const inb of batch) await processInbound(mk({ llm, faq: FAQ }), inb);
+      expect(seen).toEqual([['q1'], ['q1', 'reply 1', 'q2']]);
+    });
     it.each([
       ['needs_human', '{"reply":"x","needs_human":true}'],
       ['invalid JSON', 'oops'],

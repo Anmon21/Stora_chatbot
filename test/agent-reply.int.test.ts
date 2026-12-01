@@ -97,4 +97,36 @@ d('agent replies (mock Meta and Bitrix24)', () => {
     await handleAgentMessage(deps(), agentMsg(6));
     expect(sends).toHaveLength(1);
   });
+
+  /** A row left in `received`, as when the process dies between storing the reply and recording the send. */
+  async function stuckAgentRow(id: number, ageSeconds: number) {
+    const c = await conversationWithCustomerAt(1 * H);
+    await q.insertMessage(pool, { conversationId: c.id, direction: 'out', sender: 'agent', text: 'Сайн байна уу', externalMessageId: `bx:${id}`, route: 'forward', status: 'received' });
+    await pool.query(`UPDATE messages SET created_at = now() - ($2 * interval '1 second') WHERE external_message_id=$1`, [`bx:${id}`, ageSeconds]);
+  }
+  it('a reply stuck in received for over 60 s is delivered on redelivery', async () => {
+    await stuckAgentRow(9, 120);
+    await handleAgentMessage(deps(), agentMsg(9));
+    expect(sends).toHaveLength(1);
+    expect(delivered).toEqual([9]);
+    expect((await rowStatus('bx:9')).status).toBe('sent');
+  });
+  it('a fresh received row is still a duplicate', async () => {
+    await stuckAgentRow(10, 0);
+    await handleAgentMessage(deps(), agentMsg(10));
+    expect(sends).toHaveLength(0);
+    expect((await rowStatus('bx:10')).status).toBe('received');
+  });
+  it('two simultaneous redeliveries send once', async () => {
+    await stuckAgentRow(11, 120);
+    await Promise.all([handleAgentMessage(deps(), agentMsg(11)), handleAgentMessage(deps(), agentMsg(11))]);
+    expect(sends).toHaveLength(1);
+    expect((await rowStatus('bx:11')).status).toBe('sent');
+  });
+  it.each(['sent', 'failed'] as const)('an old %s row is not resent on redelivery', async (status) => {
+    await stuckAgentRow(12, 120);
+    await pool.query(`UPDATE messages SET status=$1 WHERE external_message_id='bx:12'`, [status]);
+    await handleAgentMessage(deps(), agentMsg(12));
+    expect(sends).toHaveLength(0);
+  });
 });
