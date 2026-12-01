@@ -34,6 +34,12 @@ describe('loadConfig thinking level', () => {
   });
   it('accepts low for gemini-3.8-flash', () => expect(loadConfig({ ...base, LLM_MODEL: 'gemini-3.8-flash', LLM_THINKING_LEVEL: 'low' }).LLM_THINKING_LEVEL).toBe('low'));
   it('accepts minimal for other models', () => expect(loadConfig({ ...base, LLM_MODEL: 'test-model' }).LLM_THINKING_LEVEL).toBe('minimal'));
+  it('strips a leading models/ so the URL is not doubled', () => {
+    expect(loadConfig({ ...base, LLM_MODEL: 'models/test-model' }).LLM_MODEL).toBe('test-model');
+  });
+  it('checks the thinking level after stripping models/', () => {
+    expect(() => loadConfig({ ...base, LLM_MODEL: 'models/gemini-3.8-flash' })).toThrow(/LLM_THINKING_LEVEL/);
+  });
   it('rejects an unknown level', () => expect(() => loadConfig({ ...base, LLM_THINKING_LEVEL: 'max' })).toThrow(/LLM_THINKING_LEVEL/));
 });
 
