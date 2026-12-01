@@ -36,3 +36,10 @@ describe('loadConfig thinking level', () => {
   it('accepts minimal for other models', () => expect(loadConfig({ ...base, LLM_MODEL: 'test-model' }).LLM_THINKING_LEVEL).toBe('minimal'));
   it('rejects an unknown level', () => expect(() => loadConfig({ ...base, LLM_THINKING_LEVEL: 'max' })).toThrow(/LLM_THINKING_LEVEL/));
 });
+
+describe('loadConfig ALERT_WEBHOOK_URL', () => {
+  it('is optional', () => expect(loadConfig(base).ALERT_WEBHOOK_URL).toBeUndefined());
+  it('treats ALERT_WEBHOOK_URL= as unset', () => expect(loadConfig({ ...base, ALERT_WEBHOOK_URL: '' }).ALERT_WEBHOOK_URL).toBeUndefined());
+  it('accepts an https URL', () => expect(loadConfig({ ...base, ALERT_WEBHOOK_URL: 'https://hooks.example.com/x' }).ALERT_WEBHOOK_URL).toBe('https://hooks.example.com/x'));
+  it.each(['not a url', 'hooks.example.com:443/x'])('rejects %s', (v) => expect(() => loadConfig({ ...base, ALERT_WEBHOOK_URL: v })).toThrow(/ALERT_WEBHOOK_URL/));
+});

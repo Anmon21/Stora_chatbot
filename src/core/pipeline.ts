@@ -13,13 +13,14 @@ import { T, handoffNotice } from './templates.js';
 import { matchesHandoffKeyword } from './keywords.js';
 import { askAi } from '../llm/answer.js';
 import type { LlmClient } from '../llm/client.js';
+import type { Alerter } from './alerts.js';
 
 export type PipelineDeps = {
   cfg: Config; pool: Pool; log: Logger; sendMeta: MetaSender; bitrix: BitrixClient;
   orders: OrderService; allow: (key: string) => boolean;
   /** null = AI disabled (no key/model) */ llm: LlmClient | null;
   /** FAQ text; null = no FAQ, so every non-lookup question goes to a human */ faq: string | null;
-  now?: () => Date;
+  now?: () => Date; alert?: Alerter;
 };
 
 export type Inbound = {
@@ -82,6 +83,7 @@ async function lookup(d: PipelineDeps, i: Inbound, text: string): Promise<boolea
   } catch (e) {
     if (!(e instanceof OrderServiceDown)) throw e;
     d.log.error({ err: e.message }, 'order service down');
+    d.alert?.('order_service_down');
     await say(d, i, T.ORDER_SERVICE_DOWN, 'template');
     await handoff(d, i, { announce: false });
     return true;
@@ -142,6 +144,7 @@ export async function processInbound(d: PipelineDeps, i: Inbound): Promise<void>
     await q.setMessageStatus(d.pool, i.messageId, 'processed');
   } catch (e) {
     d.log.error({ err: (e as Error).message, platform: i.platform }, 'processing failed');
+    d.alert?.('processing_failed'); // before the status write, which fails too when the database is down
     await q.setMessageStatus(d.pool, i.messageId, 'failed', { error: (e as Error).message });
   }
 }

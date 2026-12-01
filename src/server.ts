@@ -22,7 +22,31 @@ export function buildServer(deps: Deps): FastifyInstance {
   // Keep raw bytes: Meta signs them, and Bitrix24 bodies are form-urlencoded.
   app.addContentTypeParser(['application/json', 'application/x-www-form-urlencoded'], { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
 
-  app.get('/health', async () => ({ ok: true }));
+  // 4xx keeps Fastify's default response; a server error is logged, alerted and answered without details.
+  app.setErrorHandler((err: Error & { statusCode?: number }, req, reply) => {
+    const status = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
+    if (status < 500) return reply.code(status).send(err);
+    // A JSON SyntaxError message quotes the request body, which can hold message text: log its name only.
+    log.error({ err: err.name === 'SyntaxError' ? err.name : err.message, route: req.routeOptions.url }, 'request failed');
+    deps.alert?.('webhook_error');
+    return reply.code(status).type('text/plain').send('error');
+  });
+
+  app.get('/health', async (_req, reply) => {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        pool.query('SELECT 1'),
+        new Promise<never>((_res, rej) => { timer = setTimeout(() => rej(new Error('database check timed out')), 3000); }),
+      ]);
+      return { ok: true };
+    } catch (e) {
+      log.warn({ err: (e as Error).message }, 'health check failed');
+      return reply.code(503).send({ ok: false });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
 
   // ---- Meta ----
   app.get('/webhooks/meta', async (req, reply) => {
@@ -110,7 +134,10 @@ export function buildServer(deps: Deps): FastifyInstance {
       const msgs = extractAgentMessages(body);
       setImmediate(() => {
         for (const m of msgs) {
-          handleAgentMessage(deps, m).catch((e) => log.error({ err: (e as Error).message }, 'agent message handling failed'));
+          handleAgentMessage(deps, m).catch((e) => {
+            log.error({ err: (e as Error).message }, 'agent message handling failed');
+            deps.alert?.('processing_failed');
+          });
         }
       });
     } else if (event === 'ONIMCONNECTORDIALOGFINISH') {

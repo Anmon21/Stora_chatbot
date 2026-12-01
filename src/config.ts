@@ -41,6 +41,10 @@ const schema = z.object({
   FAQ_PATH: z.string().default('content/faq.md'),
 
   BITRIX_CONNECTOR_ID: z.string().regex(/^[a-z0-9_]+$/).default('stora_chatbot'),
+
+  // Receives error alerts as a JSON POST {"text": ...}. Empty = alerts are only logged.
+  ALERT_WEBHOOK_URL: z.string().transform((v) => v || undefined)
+    .refine((v) => !v || (URL.canParse(v) && /^https?:$/.test(new URL(v).protocol)), 'must be an http(s) URL').optional(),
 }).superRefine((c, ctx) => {
   // These models reject `minimal`: without this check every AI call would fail and every chat would go to a human.
   if (c.LLM_THINKING_LEVEL === 'minimal' && /^gemini-(3\.8-flash|4-)/.test(c.LLM_MODEL ?? '')) {

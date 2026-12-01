@@ -1,6 +1,6 @@
 import type { Pool } from '../db/index.js';
 import type { Logger } from '../logger.js';
-import type { MetaSender } from '../meta/send.js';
+import type { MetaSender, SendResult } from '../meta/send.js';
 import type { BitrixClient } from '../bitrix/client.js';
 import type { Platform } from '../meta/webhook.js';
 import type { AgentMessage } from '../bitrix/events.js';
@@ -8,8 +8,9 @@ import { sendWindow } from '../meta/window.js';
 import * as q from '../db/queries.js';
 import { T } from './templates.js';
 import { chatName, profileName } from './pipeline.js';
+import type { Alerter } from './alerts.js';
 
-export type AgentReplyDeps = { pool: Pool; log: Logger; sendMeta: MetaSender; bitrix: BitrixClient; now?: () => Date };
+export type AgentReplyDeps = { pool: Pool; log: Logger; sendMeta: MetaSender; bitrix: BitrixClient; now?: () => Date; alert?: Alerter };
 
 const BB_TAGS = /\[\/?(?:b|i|u|s|url|br|code|quote|size|color|img|p)(?:=[^\]]*)?\]/gi;
 const stripBb = (s: string) => s.replace(BB_TAGS, '').trim();
@@ -50,18 +51,28 @@ export async function handleAgentMessage(d: AgentReplyDeps, m: AgentMessage): Pr
   const window = sendWindow(conv.last_customer_message_at, (d.now ?? (() => new Date()))());
   if (window === 'expired') {
     d.log.warn('agent reply not sent: customer window expired');
+    d.alert?.('agent_delivery_failed');
     await q.setMessageStatus(d.pool, rowId, 'failed', { error: 'window_expired' });
     await notifyAgent(d, platform, userId, rowId, T.AGENT_FAIL_EXPIRED);
     return;
   }
+  let sent: SendResult;
   try {
-    const sent = await d.sendMeta(platform, userId, text, window === 'human_agent' ? { humanAgent: true } : undefined);
-    await q.setMessageStatus(d.pool, rowId, 'sent', { meta_message_id: sent.messageId, window });
-    await q.touchAgentMessage(d.pool, conv.id);
-    await d.bitrix.sendDeliveryStatus({ bitrixMessageId: m.bitrixMessageId, bitrixChatId: m.bitrixChatId, externalMessageId: sent.messageId, chatId: m.externalChatId });
+    sent = await d.sendMeta(platform, userId, text, window === 'human_agent' ? { humanAgent: true } : undefined);
   } catch (e) {
     d.log.error({ err: (e as Error).message }, 'delivering agent message failed');
+    d.alert?.('agent_delivery_failed');
     await q.setMessageStatus(d.pool, rowId, 'failed', { error: (e as Error).message, window });
     await notifyAgent(d, platform, userId, rowId, T.AGENT_FAIL_SEND);
+    return;
+  }
+  // The customer has the message from here on: a later failure must not report it as undelivered (the agent would resend).
+  await q.setMessageStatus(d.pool, rowId, 'sent', { meta_message_id: sent.messageId, window });
+  await q.touchAgentMessage(d.pool, conv.id);
+  try {
+    await d.bitrix.sendDeliveryStatus({ bitrixMessageId: m.bitrixMessageId, bitrixChatId: m.bitrixChatId, externalMessageId: sent.messageId, chatId: m.externalChatId });
+  } catch (e) {
+    d.log.error({ err: (e as Error).message }, 'sending delivery status to Bitrix24 failed');
+    d.alert?.('processing_failed');
   }
 }

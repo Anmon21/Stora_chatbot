@@ -1,8 +1,9 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import pg from 'pg';
 import { migrate } from '../src/db/migrate.js';
 import { createLogger } from '../src/logger.js';
 import { handleAgentMessage, type AgentReplyDeps } from '../src/core/agent-reply.js';
+import type { AlertKind } from '../src/core/alerts.js';
 import * as q from '../src/db/queries.js';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -15,17 +16,19 @@ d('agent replies (mock Meta and Bitrix24)', () => {
   const sends: Array<{ text: string; humanAgent?: boolean }> = [];
   const notices: string[] = [];
   const delivered: number[] = [];
+  const alerts: AlertKind[] = [];
   let failSend = false;
+  let failStatus = false;
   let n = 0;
   const deps = (): AgentReplyDeps => ({
-    pool, log: createLogger('silent'), now: () => NOW,
+    pool, log: createLogger('silent'), now: () => NOW, alert: (k) => { alerts.push(k); },
     sendMeta: (async (_p: string, _u: string, text: string, opts?: { humanAgent?: boolean }) => {
       if (failSend) throw new Error('meta said no');
       sends.push({ text, humanAgent: opts?.humanAgent }); return { messageId: `out${++n}` };
     }) as any,
     bitrix: {
       sendMessage: async (p: any) => { notices.push(p.text); return { SUCCESS: true, DATA: { RESULT: [{ SUCCESS: true }] } }; },
-      sendDeliveryStatus: async (p: any) => { delivered.push(p.bitrixMessageId); },
+      sendDeliveryStatus: async (p: any) => { if (failStatus) throw new Error('status call refused'); delivered.push(p.bitrixMessageId); },
     } as any,
   });
   const agentMsg = (id: number, text = 'Сайн байна уу') => ({ bitrixMessageId: id, bitrixChatId: 5, externalChatId: 'messenger:U1', text });
@@ -38,7 +41,7 @@ d('agent replies (mock Meta and Bitrix24)', () => {
 
   beforeAll(async () => { await migrate(pool); });
   afterAll(async () => { await pool.end(); });
-  beforeEach(async () => { await pool.query('TRUNCATE messages, conversations RESTART IDENTITY CASCADE'); sends.length = 0; notices.length = 0; delivered.length = 0; failSend = false; });
+  beforeEach(async () => { await pool.query('TRUNCATE messages, conversations RESTART IDENTITY CASCADE'); sends.length = 0; notices.length = 0; delivered.length = 0; alerts.length = 0; failSend = false; failStatus = false; });
 
   it('within 24h: plain send, marked delivered', async () => {
     await conversationWithCustomerAt(1 * H);
@@ -46,6 +49,7 @@ d('agent replies (mock Meta and Bitrix24)', () => {
     expect(sends).toEqual([{ text: 'Сайн байна уу', humanAgent: undefined }]);
     expect(delivered).toEqual([1]);
     expect((await rowStatus('bx:1')).status).toBe('sent');
+    expect(alerts).toEqual([]);
   });
   it('between 24h and 7d: sent with the HUMAN_AGENT tag', async () => {
     await conversationWithCustomerAt(30 * H);
@@ -61,6 +65,7 @@ d('agent replies (mock Meta and Bitrix24)', () => {
     expect((await rowStatus('bx:3')).status).toBe('failed');
     expect(notices).toHaveLength(1);
     expect(notices[0]).toMatch(/^\[SYSTEM\]/);
+    expect(alerts).toEqual(['agent_delivery_failed']);
   });
   it('no recorded customer message: treated as expired, never sent untagged', async () => {
     await conversationWithCustomerAt(null);
@@ -77,6 +82,22 @@ d('agent replies (mock Meta and Bitrix24)', () => {
     expect(r.meta_json.error).toContain('meta said no');
     expect(notices[0]).toMatch(/^\[SYSTEM\]/);
     expect(delivered).toHaveLength(0);
+    expect(alerts).toEqual(['agent_delivery_failed']);
+  });
+  it('Meta delivered but the delivery-status call fails: row stays sent, no notice, processing_failed', async () => {
+    const c = await conversationWithCustomerAt(1 * H);
+    failStatus = true;
+    const dd = deps();
+    const logged = vi.spyOn(dd.log, 'error');
+    await handleAgentMessage(dd, agentMsg(13));
+    expect(sends).toHaveLength(1);
+    const r = await rowStatus('bx:13');
+    expect(r.status).toBe('sent');
+    expect(r.meta_json.error).toBeUndefined();
+    expect(notices).toEqual([]);
+    expect(alerts).toEqual(['processing_failed']);
+    expect(logged).toHaveBeenCalledWith({ err: 'status call refused' }, expect.any(String));
+    expect((await q.getConversation(pool, c.id)).state).toBe('human');
   });
   it('an agent reply reopens a chat the idle sweep already closed', async () => {
     const c = await conversationWithCustomerAt(1 * H);

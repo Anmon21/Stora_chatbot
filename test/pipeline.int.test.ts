@@ -7,6 +7,7 @@ import { processInbound, recoverPending, type Inbound, type PipelineDeps } from 
 import { MockOrderService } from '../src/orders/mock.js';
 import { OrderServiceDown, withTimeoutAndRetry } from '../src/orders/resilient.js';
 import { createRateLimiter } from '../src/core/rate-limit.js';
+import type { AlertKind } from '../src/core/alerts.js';
 import * as q from '../src/db/queries.js';
 import type { LlmClient } from '../src/llm/client.js';
 
@@ -21,6 +22,7 @@ d('pipeline against Postgres (mock Meta and Bitrix24)', () => {
   const pool = new pg.Pool({ connectionString: url });
   const sent: string[] = [];
   const bitrixCalls: Array<{ text: string; messageId: string }> = [];
+  const alerts: AlertKind[] = [];
   let deps: PipelineDeps;
   let n = 0;
 
@@ -33,7 +35,7 @@ d('pipeline against Postgres (mock Meta and Bitrix24)', () => {
     sendMeta: (async (_p: string, _u: string, text: string) => { sent.push(text); return { messageId: `out${++n}` }; }) as any,
     bitrix: { sendMessage: async (p: any) => { bitrixCalls.push({ text: p.text, messageId: p.messageId }); return { SUCCESS: true, DATA: { RESULT: [{ SUCCESS: true, session: { ID: '1', CHAT_ID: '77' } }] } }; } } as any,
     orders: new MockOrderService(), allow: () => true,
-    llm: null, faq: null, now: () => MONDAY_10_LOCAL, ...over,
+    llm: null, faq: null, now: () => MONDAY_10_LOCAL, alert: (k) => { alerts.push(k); }, ...over,
   });
 
   async function receive(text: string | null, user = 'U1', override?: PipelineDeps): Promise<Inbound> {
@@ -50,7 +52,7 @@ d('pipeline against Postgres (mock Meta and Bitrix24)', () => {
   afterAll(async () => { await pool.end(); });
   beforeEach(async () => {
     await pool.query('TRUNCATE messages, conversations RESTART IDENTITY CASCADE');
-    sent.length = 0; bitrixCalls.length = 0; deps = mk();
+    sent.length = 0; bitrixCalls.length = 0; alerts.length = 0; deps = mk();
   });
 
   it('replies with order status for a phone number, no AI, no handoff', async () => {
@@ -60,6 +62,7 @@ d('pipeline against Postgres (mock Meta and Bitrix24)', () => {
     expect(sent[0]).not.toContain('SM-');
     expect(await state()).toBe('bot');
     expect(bitrixCalls).toHaveLength(0);
+    expect(alerts).toEqual([]);
   });
   it('says not found with the masked query', async () => {
     await receive('55112233');
@@ -109,6 +112,7 @@ d('pipeline against Postgres (mock Meta and Bitrix24)', () => {
     expect(await state()).toBe('human');
     expect(bitrixCalls).toHaveLength(1);
     expect(OrderServiceDown).toBeDefined();
+    expect(alerts).toEqual(['order_service_down']);
   });
   it('duplicate external_message_id is stored once', async () => {
     const c = await q.upsertConversation(pool, 'messenger', 'U1', new Date());
@@ -264,6 +268,7 @@ d('pipeline against Postgres (mock Meta and Bitrix24)', () => {
       expect(sent).toHaveLength(0);
       const r = await pool.query(`SELECT status FROM messages WHERE direction='in'`);
       expect(r.rows[0].status).toBe('failed');
+      expect(alerts).toEqual(['processing_failed']);
     });
   });
 });
