@@ -59,7 +59,7 @@ Edit `.env`. Generate random values with `openssl rand -hex 24`.
 | `MESSENGER_PAGE_ID`, `MESSENGER_PAGE_TOKEN` | The Facebook Page ID and Page access token |
 | `BITRIX_DOMAIN` | The portal host name only, e.g. `yourportal.bitrix24.com` |
 | `BITRIX_CLIENT_ID`, `BITRIX_CLIENT_SECRET` | From the Bitrix24 local app (step 7). Put any placeholder text until you have them |
-| `BITRIX_LINE_ID` | Numeric ID of the new test Open Channel (step 7). Must be a positive number |
+| `BITRIX_LINE_ID` | Numeric ID of the new test Open Channel (step 7). Until you have it, put `999999999`, which is not a real line. Never guess a small number such as `1`: it may be a **live** line |
 | `GEMINI_API_KEY`, `LLM_MODEL`, `LLM_THINKING_LEVEL` | Optional. The AI step is off unless the key, the model **and** `content/faq.md` all exist. `gemini-3.8-flash` needs `LLM_THINKING_LEVEL=low` or higher |
 | `ALERT_WEBHOOK_URL` | Optional but recommended: receives error alerts as `{"text": "..."}`. Treat it as a secret |
 | `RETENTION_DAYS` | Empty means 90, which is what `docs/privacy.html` promises |
@@ -110,10 +110,11 @@ What the documentation notes say (section 15 of `stora_chatbot_5_day_plan.md`):
 6. Saving the form makes Bitrix24 send `ONAPPINSTALL` to the installation path. The app accepts
    it only if the portal domain equals `BITRIX_DOMAIN` and the app's code equals
    `BITRIX_CLIENT_ID`.
-7. Create a new test Open Channel and put its numeric ID in `BITRIX_LINE_ID`. The UI steps are
-   not documented in the notes **(not verified)**. Over REST, `imopenlines.config.list.get` lists
-   lines and `imopenlines.config.add` creates one (`TEMPORARY: "Y"` deletes it after 8 hours, so
-   do not use that).
+7. Create a new test Open Channel and put its numeric ID in `BITRIX_LINE_ID` in `.env`
+   (replacing `999999999`; it is applied below). The UI steps are not documented in the notes
+   **(not verified)**. Over REST, `imopenlines.config.list.get` lists lines and
+   `imopenlines.config.add` creates one (`TEMPORARY: "Y"` deletes it after 8 hours, so do not use
+   that).
 
 If you only get the Client ID and secret after saving the form, the first installation request is
 rejected, because the app does not know the ID yet. Then:
@@ -131,19 +132,28 @@ domain` means `BITRIX_DOMAIN` is wrong. `bitrix install rejected: app.info CODE 
 `BITRIX_CLIENT_ID` is wrong, or the server could not check it with the portal. If neither these
 nor the success line appears, the request did not arrive or lacked the expected fields.
 
-Then register the connector on the test line, and restart the app:
+Once the installation has succeeded, apply `.env` to the running app and check which line it will
+use. The setup script reads the running container's settings, not the file:
 
 ```sh
-docker compose exec app node dist/scripts/bitrix-setup.js
-docker compose restart app
+docker compose up -d --wait --wait-timeout 180
+docker compose exec app printenv BITRIX_LINE_ID
 ```
 
-Add `--test-message` after `bitrix-setup.js` to also send a fictional test message into the line.
-The script registers and activates the connector, checks its status and binds the two events to
-`https://bot.example.com/webhooks/bitrix`. It ends with `setup failed: ...` and a non-zero exit
-code if a step fails; `not installed` means the installation above has not succeeded yet. Restart
-the app after every run: the script is a separate process that may renew the Bitrix24 tokens, and
-the running app keeps its own copy.
+It must print the ID of the **new test** line. If it prints `999999999`, a live line's ID or
+anything else, do not go on: correct `.env` and repeat these two commands. When it is right,
+register the connector on that line, and restart the app:
+
+```sh
+docker compose exec app node dist/scripts/bitrix-setup.js; docker compose restart app
+```
+
+Do the same check before every later run. Add `--test-message` after `bitrix-setup.js` to also
+send a fictional test message into the line. The script registers and activates the connector,
+checks its status and binds the two events to `https://bot.example.com/webhooks/bitrix`. It ends
+with `setup failed: ...` and a non-zero exit code if a step fails; `not installed` means the
+installation above has not succeeded yet. Restart the app after every run: the script is a
+separate process that may renew the Bitrix24 tokens, and the running app keeps its own copy.
 
 ## 8. Meta (Messenger)
 
@@ -252,7 +262,7 @@ Bitrix24 tokens) and the HTTPS certificates.
 ```sh
 mkdir -p ~/stora-backups && chmod 700 ~/stora-backups
 f=~/stora-backups/stora-$(date +%F-%H%M).dump
-(umask 077; docker compose exec -T db pg_dump -U stora -d stora -Fc > "$f") \
+(umask 077; docker compose exec -T db pg_dump -U stora -d stora -Fc < /dev/null > "$f") \
   && echo "ok: $f" || { rm -f "$f"; echo "BACKUP FAILED"; }
 find ~/stora-backups -name 'stora-*.dump' -mtime +14 -delete
 ```
@@ -270,20 +280,53 @@ deleted it, so shorter is better. Handle data deletion requests with these copie
 
 ### Restore a backup
 
-This replaces the current data. Keep it short, because Meta's webhooks fail while the app is
-stopped.
+The backup is restored into a **new, empty database**, which takes the live one's place only if
+everything succeeded. Do not restore over the live database: tables added after the backup was
+made would block the restore or be left behind. Anything received after the backup was made is
+not in the restored data. Put the file name in the first line:
 
 ```sh
-docker compose stop app
-docker compose exec -T db pg_restore -U stora -d stora --clean --if-exists --single-transaction < ~/stora-backups/<file>.dump
+f=~/stora-backups/CHANGE-ME.dump
+docker compose exec -T db dropdb -U stora --if-exists stora_restore < /dev/null \
+  && docker compose exec -T db createdb -U stora stora_restore < /dev/null \
+  && docker compose exec -T db pg_restore -U stora -d stora_restore --single-transaction < "$f" \
+  && docker compose stop app \
+  && docker compose exec -T db psql -U stora -d postgres -v ON_ERROR_STOP=1 \
+       -c 'ALTER DATABASE stora RENAME TO stora_old; ALTER DATABASE stora_restore RENAME TO stora;' < /dev/null \
+  && echo "RESTORED" || echo "RESTORE FAILED: the live database was not changed"
 docker compose up -d --wait --wait-timeout 180
 curl https://bot.example.com/health
 ```
 
-Check that `pg_restore` printed no error: if it did, nothing was changed. On a new server, run
-`docker compose up -d --wait db`, then the `pg_restore` line, then
-`docker compose up -d --build`. The restored Bitrix24 tokens may be outdated; if token refresh
-fails, install the Bitrix24 app again (step 7).
+The app stops only for the swap, and the `docker compose up` line starts it again either way. At
+startup it applies any migration that the restored data does not have yet. The two renames
+succeed or fail together. If the swap fails with `database "stora_old" already exists`, an earlier
+restore was not cleaned up (see below).
+
+The previous database is kept as `stora_old`. Check the logs and the data, then, **once you are
+sure**, delete it. It still holds message text, which the daily deletion does not touch, so do not
+leave it for longer than you would keep a backup:
+
+```sh
+docker compose exec -T db dropdb -U stora stora_old
+```
+
+To go back to the previous database instead (only while `stora_old` exists):
+
+```sh
+docker compose stop app \
+  && docker compose exec -T db psql -U stora -d postgres -v ON_ERROR_STOP=1 \
+       -c 'ALTER DATABASE stora RENAME TO stora_undone; ALTER DATABASE stora_old RENAME TO stora;' < /dev/null \
+  && echo "REVERTED" || echo "REVERT FAILED: nothing was renamed"
+docker compose up -d --wait --wait-timeout 180
+```
+
+The restored copy, including anything received since the restore, is then kept as
+`stora_undone`. Delete it in the same way once you no longer need it.
+
+**On a new server**, run `docker compose up -d --wait db` first, then the restore commands (the
+`stora_old` left behind is the new server's empty database; delete it). The restored Bitrix24
+tokens may be outdated; if token refresh fails, install the Bitrix24 app again (step 7).
 
 ### Evaluate the AI
 
