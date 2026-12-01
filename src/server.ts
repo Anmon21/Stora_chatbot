@@ -1,4 +1,4 @@
-import Fastify, { LogController, type FastifyInstance } from 'fastify';
+import Fastify, { LogController, type FastifyInstance, type FastifyRequest } from 'fastify';
 import type { Config } from './config.js';
 import type { Pool } from './db/index.js';
 import type { Logger } from './logger.js';
@@ -15,6 +15,19 @@ export type Deps = PipelineDeps & {
   fetchImpl?: typeof fetch;
 };
 
+/**
+ * A Bitrix24 request body as an object, or null when it is not one. Anyone can post to these routes, so a bad body must be
+ * a 400: a 500 would let a stranger raise webhook_error, or keep its cooldown armed so a real failure goes unreported.
+ */
+function readBitrixBody(req: FastifyRequest): Record<string, any> | null {
+  try {
+    const body: unknown = parseBitrixBody(req.body as Buffer, req.headers['content-type']);
+    return typeof body === 'object' ? (body as Record<string, any> | null) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function buildServer(deps: Deps): FastifyInstance {
   const { cfg, pool, log } = deps;
   const app = Fastify({ loggerInstance: log as any, logController: new LogController({ disableRequestLogging: true }), bodyLimit: 1_048_576 });
@@ -26,7 +39,7 @@ export function buildServer(deps: Deps): FastifyInstance {
   app.setErrorHandler((err: Error & { statusCode?: number }, req, reply) => {
     const status = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
     if (status < 500) return reply.code(status).send(err);
-    // A JSON SyntaxError message quotes the request body, which can hold message text: log its name only.
+    // A JSON SyntaxError message quotes the text it failed on, which can hold customer data: log its name only.
     log.error({ err: err.name === 'SyntaxError' ? err.name : err.message, route: req.routeOptions.url }, 'request failed');
     deps.alert?.('webhook_error');
     return reply.code(status).type('text/plain').send('error');
@@ -58,8 +71,8 @@ export function buildServer(deps: Deps): FastifyInstance {
   });
 
   app.post('/webhooks/meta', async (req, reply) => {
-    const raw = req.body as Buffer;
-    if (!verifyMetaSignature(cfg.META_APP_SECRET, raw, req.headers['x-hub-signature-256'] as string | undefined)) {
+    const raw = req.body as Buffer | undefined; // undefined: no body and no content type
+    if (!raw || !verifyMetaSignature(cfg.META_APP_SECRET, raw, req.headers['x-hub-signature-256'] as string | undefined)) {
       log.warn('meta webhook rejected: invalid signature');
       return reply.code(401).send('invalid signature');
     }
@@ -91,9 +104,10 @@ export function buildServer(deps: Deps): FastifyInstance {
   // ---- Bitrix24 ----
   // Initial installation path (ONAPPINSTALL). Tokens arrive under `auth`.
   app.post('/bitrix/install', async (req, reply) => {
-    const body = parseBitrixBody(req.body as Buffer, req.headers['content-type']);
+    const body = readBitrixBody(req);
+    if (!body) return reply.code(400).send('bad json');
     const a = body.auth;
-    if (!a?.access_token || !a?.refresh_token || !a?.application_token || !a?.member_id || !a?.domain) {
+    if (![a?.access_token, a?.refresh_token, a?.application_token, a?.member_id, a?.domain].every((v) => typeof v === 'string' && v !== '')) {
       return reply.code(400).send('missing auth');
     }
     if (a.domain !== cfg.BITRIX_DOMAIN) {
@@ -102,9 +116,10 @@ export function buildServer(deps: Deps): FastifyInstance {
     }
     // Verify the token really belongs to our local app: app.info CODE must equal client_id.
     const f = deps.fetchImpl ?? fetch;
-    const info = await f(`https://${a.domain}/rest/app.info.json?auth=${encodeURIComponent(a.access_token)}`, { signal: AbortSignal.timeout(10_000) })
+    // URLSearchParams, unlike encodeURIComponent, does not throw on a lone surrogate.
+    const info = await f(`https://${a.domain}/rest/app.info.json?${new URLSearchParams({ auth: a.access_token })}`, { signal: AbortSignal.timeout(10_000) })
       .then((r) => r.json() as Promise<{ result?: { CODE?: string } }>).catch(() => ({ result: undefined }));
-    if (info.result?.CODE !== cfg.BITRIX_CLIENT_ID) {
+    if (info?.result?.CODE !== cfg.BITRIX_CLIENT_ID) {
       log.warn('bitrix install rejected: app.info CODE mismatch');
       return reply.code(403).send('app mismatch');
     }
@@ -123,7 +138,8 @@ export function buildServer(deps: Deps): FastifyInstance {
     reply.type('text/html').send('<!doctype html><meta charset="utf-8"><p>Stora chatbot connector is configured on the server.</p>'));
 
   app.post('/webhooks/bitrix', async (req, reply) => {
-    const body = parseBitrixBody(req.body as Buffer, req.headers['content-type']);
+    const body = readBitrixBody(req);
+    if (!body) return reply.code(400).send('bad json');
     const stored = await loadAuth(pool);
     if (!tokensMatch(stored?.applicationToken, body.auth?.application_token)) {
       log.warn('bitrix event rejected: application_token mismatch');

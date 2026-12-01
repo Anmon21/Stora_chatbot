@@ -14,10 +14,10 @@ const apps: Array<ReturnType<typeof buildServer>> = [];
 afterEach(async () => { await Promise.all(apps.splice(0).map((a) => a.close())); });
 
 /** A server whose database is the given fake query function. */
-function server(query: (sql: string) => Promise<unknown>) {
+function server(query: (sql: string) => Promise<unknown>, extra: Partial<Deps> = {}) {
   const alert = vi.fn();
   const pool = { query: vi.fn(query) };
-  const app = buildServer({ cfg, pool: pool as unknown as Pool, log: createLogger('silent'), alert } as unknown as Deps);
+  const app = buildServer({ cfg, pool: pool as unknown as Pool, log: createLogger('silent'), alert, ...extra } as unknown as Deps);
   apps.push(app);
   return { app, alert, pool };
 }
@@ -85,6 +85,86 @@ describe('error alerts at the HTTP routes', () => {
     });
     expect(res.statusCode).toBe(200);
     await vi.waitFor(() => expect(alert.mock.calls).toEqual([['processing_failed']]));
+  });
+});
+
+/** Anyone can send these requests. A 500 would let them raise webhook_error, or keep its cooldown armed. */
+describe('junk requests get a 4xx and raise no alert', () => {
+  const json = { 'content-type': 'application/json' };
+  const junk: Array<[string, Record<string, string>, string | undefined]> = [
+    ['malformed JSON', json, '{'],
+    ['an empty JSON body', json, ''],
+    ['no body and no content type', {}, undefined],
+    ['JSON null', json, 'null'],
+    ['a bare JSON string', json, '"s"'],
+  ];
+
+  describe.each(['/webhooks/bitrix', '/bitrix/install'])('POST %s', (url) => {
+    it.each(junk)('%s → 400 bad json', async (_n, headers, payload) => {
+      const { app, alert, pool } = server(dbDown);
+      const res = await app.inject({ method: 'POST', url, headers, payload });
+      expect(res.statusCode).toBe(400);
+      expect(res.body).toBe('bad json');
+      expect(alert).not.toHaveBeenCalled();
+      expect(pool.query).not.toHaveBeenCalled();
+    });
+  });
+
+  it('POST /webhooks/meta with a signature header and no body → 401', async () => {
+    const { app, alert } = server(dbDown);
+    const res = await app.inject({ method: 'POST', url: '/webhooks/meta', headers: { 'x-hub-signature-256': 'sha256=abc' } });
+    expect(res.statusCode).toBe(401);
+    expect(alert).not.toHaveBeenCalled();
+  });
+
+  const auth = { access_token: 'tok', refresh_token: 'r', application_token: 'app-token', member_id: 'm', domain: 'x.bitrix24.com' };
+  const install = (override: object, appInfo: string) => {
+    const fetchImpl = vi.fn(async (_u: unknown, _i?: unknown) => new Response(appInfo));
+    const reset = vi.fn();
+    const s = server(async () => ({ rows: [] }), { fetchImpl: fetchImpl as unknown as typeof fetch, bitrix: { reset } as unknown as Deps['bitrix'] });
+    const post = () => s.app.inject({ method: 'POST', url: '/bitrix/install', headers: json, payload: JSON.stringify({ auth: { ...auth, ...override } }) });
+    return { ...s, fetchImpl, reset, post };
+  };
+
+  it.each<[string, unknown]>([
+    ['an object that cannot become a string', { toString: 1, valueOf: 1 }],
+    ['a number', 7],
+    ['an array', ['tok']],
+  ])('install with %s as a token → 400 missing auth', async (_n, access_token) => {
+    const { post, alert, fetchImpl } = install({ access_token }, '{}');
+    const res = await post();
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toBe('missing auth');
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(alert).not.toHaveBeenCalled();
+  });
+  it('install with a token that is not well-formed text → 403', async () => {
+    const { post, alert } = install({ access_token: '\ud800' }, '{"error":"invalid_token"}');
+    const res = await post();
+    expect(res.statusCode).toBe(403);
+    expect(alert).not.toHaveBeenCalled();
+  });
+  it('install when app.info answers null → 403', async () => {
+    const { post, alert } = install({}, 'null');
+    const res = await post();
+    expect(res.statusCode).toBe(403);
+    expect(alert).not.toHaveBeenCalled();
+  });
+  it('a valid install still checks app.info with the token and stores it', async () => {
+    const { post, fetchImpl, reset, pool } = install({ access_token: 't&k =1' }, '{"result":{"CODE":"local.1"}}');
+    const res = await post();
+    expect(res.statusCode).toBe(200);
+    const u = new URL(String(fetchImpl.mock.calls[0]![0]));
+    expect(u.origin + u.pathname).toBe('https://x.bitrix24.com/rest/app.info.json');
+    expect(u.searchParams.get('auth')).toBe('t&k =1');
+    expect(pool.query).toHaveBeenCalledTimes(1);
+    expect(reset).toHaveBeenCalled();
+  });
+  it('a SyntaxError from the database path is still a 500 with an alert', async () => {
+    const { app, alert } = server(async () => { throw new SyntaxError('bad row'); });
+    const res = await app.inject({ method: 'POST', url: '/webhooks/bitrix', headers: json, payload: '{}' });
+    expect(res.statusCode).toBe(500);
+    expect(alert.mock.calls).toEqual([['webhook_error']]);
   });
 });
 
