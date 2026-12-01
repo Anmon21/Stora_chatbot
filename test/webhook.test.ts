@@ -16,6 +16,19 @@ describe('parseWebhook', () => {
     const { events } = parseWebhook(wrap('page', [{ sender: { id: 'U1' }, recipient: { id: 'P1' }, message: { mid: 'm3', attachments: [{ type: 'image' }] } }]));
     expect(events[0]?.text).toBeNull();
   });
+  it.each(['audio', 'video', 'file', 'fallback'])('marks a %s attachment as non-text', (type) => {
+    const { events } = parseWebhook(wrap('page', [{ sender: { id: 'U1' }, recipient: { id: 'P1' }, message: { mid: `m-${type}`, attachments: [{ type }] } }]));
+    expect(events).toHaveLength(1);
+    expect(events[0]?.text).toBeNull();
+  });
+  it('treats a whitespace-only text with a sticker as non-text', () => {
+    const { events } = parseWebhook(wrap('page', [{ sender: { id: 'U1' }, recipient: { id: 'P1' }, message: { mid: 'ms', text: '  ', sticker_id: 369239263222822 } }]));
+    expect(events[0]?.text).toBeNull();
+  });
+  it('keeps the text of a message that also has an attachment', () => {
+    const { events } = parseWebhook(wrap('page', [{ sender: { id: 'U1' }, recipient: { id: 'P1' }, message: { mid: 'mc', text: 'энэ юу вэ', attachments: [{ type: 'image' }] } }]));
+    expect(events[0]?.text).toBe('энэ юу вэ');
+  });
   it('skips echoes, deletions and non-message events', () => {
     const { events, skipped } = parseWebhook(wrap('page', [
       { sender: { id: 'P1' }, recipient: { id: 'U1' }, message: { mid: 'm4', text: 'x', is_echo: true } },

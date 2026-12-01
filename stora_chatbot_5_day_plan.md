@@ -340,11 +340,11 @@ Keep these in one file so non-developers can edit them.
 
 ### Day 3: AI and the handoff loop
 
-- [ ] `LlmClient` with two providers; prompt builder; zod validation; fallback to handoff on any failure
-- [ ] Keyword check before the AI
-- [ ] Handoff to Bitrix24 (9.2), agent replies to Meta with the 24-hour/7-day logic (9.3), return to the bot (9.4)
-- [ ] Working hours
-- [ ] Non-text messages
+- [x] `LlmClient` with two providers; prompt builder; zod validation; fallback to handoff on any failure. *Anthropic + OpenAI over fetch in `src/llm/`; never called against a real provider (no keys/model); request shapes unverified.*
+- [x] Keyword check before the AI. *`src/core/handoff-keywords.ts` (data) + `keywords.ts`.*
+- [x] Handoff to Bitrix24 (9.2), agent replies to Meta with the 24-hour/7-day logic (9.3), return to the bot (9.4). *Code and mocked tests only: HUMAN_AGENT tag, close event and failure notice never run live.*
+- [x] Working hours. *Defaults used (Mon-Sat 09:00-18:00 Asia/Ulaanbaatar); still `TODO(team)`.*
+- [x] Non-text messages. *Already handled on Day 2; Day 3 added parser tests (audio, video, file, sticker).*
 
 **Acceptance:** with test accounts, the full loop works end to end: customer → bot → handoff → agent replies in Bitrix24 → customer receives it → the chat returns to the bot.
 
@@ -507,3 +507,27 @@ Requested to close the gaps from the first (haiku) pass. Three opus agents ran i
 - Order number regex, Order API contract, status mapping table (all `TODO(team)`); Meta/Bitrix24 credentials (Day 1 items still open).
 
 **Next (Day 3)**: `LlmClient` + prompt + zod fallback, keyword check, working hours, agent replies with 24h/7d logic, return-to-bot (`OnImConnectorDialogFinish` or timeout).
+
+### Day 3 (2026-12-01)
+
+**Changed**
+- New: `src/llm/{client,prompt,answer}.ts`, `src/core/{keywords,handoff-keywords,hours,agent-reply}.ts`, `src/meta/window.ts`, `vitest.config.ts`.
+- Pipeline order is now: non-text → rate limit → `human` forward → `closed`→`bot` → **keyword → order lookup → AI → handoff**. The AI step runs only when `LLM_PROVIDER`, `LLM_MODEL`, the key and `content/faq.md` all exist; otherwise the Day 2 behaviour (handoff) stands.
+- Phone/order numbers (and any 6+ digit run) are masked in the history and message sent to the LLM. The last 6 messages are sent; the current one is not duplicated. Model, latency and tokens go to `meta_json`.
+- Handoff notice uses `HANDOFF_CLOSED_HOURS` outside working hours (the handoff still happens).
+- Agent replies: ≤24 h normal send; 24 h–7 d `HUMAN_AGENT` tag; later, or no recorded customer message, not sent: row `failed` and a `[SYSTEM]` notice in the Bitrix24 chat. Any Meta send failure also notifies the agent. `handleAgentMessage` moved out of `server.ts`.
+- Return to bot: `OnImConnectorDialogFinish` (only `session.closed = 'Y'`) closes the chat; a 10-minute sweep closes `human` chats idle for `RETURN_TO_BOT_HOURS` (12).
+- Config: `WORK_*`, `RETURN_TO_BOT_HOURS`, `LLM_*`, `FAQ_PATH`. Test files now run serially (shared throwaway DB).
+
+**Tested**
+- Typecheck and build clean. 130 tests pass, including the integration tests against a throwaway Postgres (Meta, Bitrix24 and LLM mocked): keyword/AI/handoff paths, invalid LLM output, closed hours, window logic, failure notices, sweep and close event.
+
+**Not verified**
+- Everything live: HUMAN_AGENT tag on Messenger and the Instagram body shape; a real LLM call with either provider (field names written from published shapes, model not chosen); `[SYSTEM]` notice (sent via `imconnector.send.messages`, so it appears customer-side); which of `chat.id` / `connector.chat_id` the dialog-finish event uses for our id; whether a closed session reopens; history as first Bitrix24 message.
+- Prompt quality: no FAQ, so the AI path has only run against fakes.
+- Day 3 acceptance (end-to-end loop with test accounts): blocked on credentials and a public HTTPS URL.
+
+**Blocked / needs team input**
+- `content/faq.md`, LLM provider/model choice and keys, working hours and timeout confirmation, keyword list review; Meta/Bitrix24 credentials (Day 1 items); Order API, order regex, status mapping (Day 2 items).
+
+**Next (Day 4)**: `scripts/eval-llm.ts`, integration tests for failure cases, rate limiting and timeouts review, alerts to `ALERT_WEBHOOK_URL`, deployment, `docs/app-review.md`.
