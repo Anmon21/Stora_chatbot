@@ -1,3 +1,6 @@
+import type { Config } from '../config.js';
+import { isWorkingTime } from './hours.js';
+
 /** All customer-facing Mongolian text lives here so non-developers can edit it. */
 export const T = {
   ORDER_SINGLE: 'Таны захиалга {order}: {status}.',
@@ -8,8 +11,16 @@ export const T = {
   HANDOFF_OPEN: 'Таныг ажилтантай холбож байна. Түр хүлээнэ үү.',
   HANDOFF_CLOSED_HOURS: 'Манай ажилтнууд {open_time} цагаас хариулна. Таны мессежийг хүлээн авлаа.',
   NON_TEXT: 'Одоогоор зөвхөн текст мессеж уншиж чадна. Асуултаа текстээр бичнэ үү.',
+  // Agent-facing notices posted into the Bitrix24 chat.
+  AGENT_FAIL_EXPIRED: '[SYSTEM] Таны сүүлийн хариу хүргэгдсэнгүй: хэрэглэгчийн сүүлийн мессежээс 7 хоногоос илүү хугацаа өнгөрсөн тул Meta зөвшөөрөхгүй.',
+  AGENT_FAIL_SEND: '[SYSTEM] Таны сүүлийн хариу хүргэгдсэнгүй: Meta алдаа буцаалаа. Дараа дахин оролдоно уу.',
 } as const;
 
 export function fill(tpl: string, vars: Record<string, string | number>): string {
   return tpl.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ''));
+}
+
+/** Handoff notice: HANDOFF_OPEN in working hours, otherwise HANDOFF_CLOSED_HOURS naming the opening time. The handoff happens either way. */
+export function handoffNotice(cfg: Pick<Config, 'WORK_DAYS' | 'WORK_OPEN' | 'WORK_CLOSE' | 'WORK_TZ'>, now: Date): string {
+  return isWorkingTime(now, cfg) ? T.HANDOFF_OPEN : fill(T.HANDOFF_CLOSED_HOURS, { open_time: cfg.WORK_OPEN });
 }

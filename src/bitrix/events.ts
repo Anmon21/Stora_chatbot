@@ -37,3 +37,22 @@ export function extractAgentMessages(body: Record<string, any>): AgentMessage[] 
   }
   return out;
 }
+
+/**
+ * Extracts closed dialogs from an ONIMCONNECTORDIALOGFINISH body (payload shape per apidocs.bitrix24.com,
+ * imconnector/events/on-im-connector-dialog-finish): data.DATA[] of { connector, session{closed,close_term}, chat }.
+ * Only sessions with closed === 'Y' count, because the docs' `close_term` hints the event may fire before the final close.
+ * UNVERIFIED live: which of chat.id / connector.chat_id carries our external id. We pass `{platform}:{userId}` as chat.id
+ * in imconnector.send.messages, so chat.id is preferred (as in the message-add event) with connector.chat_id as fallback.
+ */
+export function extractFinishedChats(body: Record<string, any>, connectorId: string): string[] {
+  const raw = body.data?.DATA;
+  const list: any[] = Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? Object.values(raw) : [];
+  const out: string[] = [];
+  for (const d of list) {
+    if (d?.connector?.connector_id !== connectorId || d?.session?.closed !== 'Y') continue;
+    const id = [d?.chat?.id, d?.connector?.chat_id].find((v) => typeof v === 'string' && v.includes(':'));
+    if (id) out.push(id);
+  }
+  return out;
+}

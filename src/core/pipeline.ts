@@ -9,11 +9,17 @@ import { OrderServiceDown } from '../orders/resilient.js';
 import * as q from '../db/queries.js';
 import { detectIdentifiers } from './identifiers.js';
 import { buildOrderReply, mergeOrders } from './order-reply.js';
-import { T } from './templates.js';
+import { T, handoffNotice } from './templates.js';
+import { matchesHandoffKeyword } from './keywords.js';
+import { askAi } from '../llm/answer.js';
+import type { LlmClient } from '../llm/client.js';
 
 export type PipelineDeps = {
   cfg: Config; pool: Pool; log: Logger; sendMeta: MetaSender; bitrix: BitrixClient;
   orders: OrderService; allow: (key: string) => boolean;
+  /** null = AI disabled (no provider/key/model) */ llm: LlmClient | null;
+  /** FAQ text; null = no FAQ, so every non-lookup question goes to a human */ faq: string | null;
+  now?: () => Date;
 };
 
 export type Inbound = {
@@ -28,7 +34,7 @@ export const chatName = (p: Platform, userId: string) => `${profileName(p)} •�
 const orderPattern = (cfg: Config) => (cfg.ORDER_NUMBER_REGEX ? new RegExp(cfg.ORDER_NUMBER_REGEX) : undefined);
 
 /** Sends a bot message to the customer and records it. */
-async function say(d: PipelineDeps, i: Inbound, text: string, route: 'template' | 'order_lookup' | 'handoff', meta: Record<string, unknown> = {}) {
+async function say(d: PipelineDeps, i: Inbound, text: string, route: 'template' | 'order_lookup' | 'handoff' | 'ai', meta: Record<string, unknown> = {}) {
   const sent = await d.sendMeta(i.platform, i.userId, text);
   await q.insertMessage(d.pool, {
     conversationId: i.conversationId, direction: 'out', sender: 'bot', text,
@@ -46,13 +52,16 @@ async function toBitrix(d: PipelineDeps, i: Inbound, messageId: string, text: st
   if (r.session?.CHAT_ID) await q.setBitrixChatId(d.pool, i.conversationId, r.session.CHAT_ID);
 }
 
-/** state = human, tell the customer, and send the conversation so far to Bitrix24 as the first message. */
+/**
+ * Sends the conversation so far to Bitrix24 first, and only then sets state = human and tells the customer.
+ * If Bitrix24 fails the error propagates: the chat stays in `bot` and the customer is not told an agent is coming.
+ */
 export async function handoff(d: PipelineDeps, i: Inbound, opts: { announce?: boolean } = {}) {
-  await q.setState(d.pool, i.conversationId, 'human', { handoff: true });
-  if (opts.announce !== false) await say(d, i, T.HANDOFF_OPEN, 'handoff').catch((e) => d.log.error({ err: (e as Error).message }, 'handoff notice failed'));
   const history = await q.recentMessages(d.pool, i.conversationId, 30);
   const lines = history.map((m) => `${m.sender === 'customer' ? 'Харилцагч' : m.sender === 'agent' ? 'Ажилтан' : 'Bot'}: ${m.text}`);
   await toBitrix(d, i, `handoff:${i.conversationId}:${Date.now()}`, ['[Bot-той харилцсан түүх]', ...lines].join('\n'));
+  await q.setState(d.pool, i.conversationId, 'human', { handoff: true });
+  if (opts.announce !== false) await say(d, i, handoffNotice(d.cfg, (d.now ?? (() => new Date()))()), 'handoff').catch((e) => d.log.error({ err: (e as Error).message }, 'handoff notice failed'));
 }
 
 async function lookup(d: PipelineDeps, i: Inbound, text: string): Promise<boolean> {
@@ -81,7 +90,38 @@ async function lookup(d: PipelineDeps, i: Inbound, text: string): Promise<boolea
   return true;
 }
 
-/** Customer-message pipeline (spec section 6). Day 2: no keyword check or AI yet; other messages go to a human. */
+/** Keyword → lookup → AI → handoff for a message in `bot` state (spec section 6). Returns the route taken. */
+async function answer(d: PipelineDeps, i: Inbound, text: string): Promise<'order_lookup' | 'ai' | 'handoff'> {
+  const kw = matchesHandoffKeyword(text);
+  if (kw) {
+    d.log.info({ keyword: kw }, 'handoff keyword matched');
+    await handoff(d, i);
+    return 'handoff';
+  }
+  if (await lookup(d, i, text)) return 'order_lookup';
+  if (d.llm && d.faq) {
+    // History excludes the current message (already stored), which askAi appends itself.
+    const history = (await q.recentMessages(d.pool, i.conversationId, 7)).slice(0, -1);
+    const out = await askAi(d.llm, d.faq, history, text, orderPattern(d.cfg));
+    if (out.kind === 'reply') {
+      try {
+        await say(d, i, out.reply, 'ai', out.meta);
+        return 'ai';
+      } catch (e) {
+        // The model answered but Meta rejected the send: hand off rather than leave the customer with nothing.
+        d.log.error({ err: (e as Error).message }, 'AI reply failed to send; handing off');
+        await q.setMessageMeta(d.pool, i.messageId, { ai_handoff: 'send_failed', ...out.meta });
+      }
+    } else {
+      d.log.info({ reason: out.reason }, 'AI handed off');
+      await q.setMessageMeta(d.pool, i.messageId, { ai_handoff: out.reason, ...out.meta });
+    }
+  }
+  await handoff(d, i);
+  return 'handoff';
+}
+
+/** Customer-message pipeline (spec section 6). */
 export async function processInbound(d: PipelineDeps, i: Inbound): Promise<void> {
   try {
     if (i.text === null) {
@@ -95,8 +135,8 @@ export async function processInbound(d: PipelineDeps, i: Inbound): Promise<void>
         await toBitrix(d, i, i.mid, i.text);
       } else {
         if (conv.state === 'closed') await q.setState(d.pool, i.conversationId, 'bot');
-        if (await lookup(d, i, i.text)) await q.setMessageRoute(d.pool, i.messageId, 'order_lookup');
-        else { await q.setMessageRoute(d.pool, i.messageId, 'handoff'); await handoff(d, i); }
+        const route = await answer(d, i, i.text);
+        await q.setMessageRoute(d.pool, i.messageId, route);
       }
     }
     await q.setMessageStatus(d.pool, i.messageId, 'processed');

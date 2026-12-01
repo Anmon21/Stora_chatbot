@@ -47,8 +47,9 @@ export async function setBitrixChatId(pool: Pool, conversationId: string, chatId
   await pool.query('UPDATE conversations SET bitrix_chat_id=$2, updated_at=now() WHERE id=$1', [conversationId, chatId]);
 }
 
+/** Records a delivered agent reply. An agent who is answering means the chat is `human`, even if the idle sweep closed it first. */
 export async function touchAgentMessage(pool: Pool, conversationId: string) {
-  await pool.query('UPDATE conversations SET last_agent_message_at=now(), updated_at=now() WHERE id=$1', [conversationId]);
+  await pool.query("UPDATE conversations SET last_agent_message_at=now(), state='human', updated_at=now() WHERE id=$1", [conversationId]);
 }
 
 export async function getConversation(pool: Pool, id: string): Promise<Conversation> {
@@ -94,4 +95,30 @@ export async function pendingInbound(pool: Pool, olderThanSeconds = 60): Promise
 
 export async function setMessageRoute(pool: Pool, id: string, route: string) {
   await pool.query('UPDATE messages SET route=$2 WHERE id=$1', [id, route]);
+}
+
+export async function setMessageMeta(pool: Pool, id: string, meta: Record<string, unknown>) {
+  await pool.query(`UPDATE messages SET meta_json = meta_json || $2::jsonb WHERE id=$1`, [id, meta]);
+}
+
+/** Return-to-bot sweep: closes `human` chats with no customer/agent/handoff activity for `idleHours`. Returns how many. */
+export async function closeIdleHumanConversations(pool: Pool, idleHours: number): Promise<number> {
+  const r = await pool.query(
+    `UPDATE conversations SET state='closed', updated_at=now()
+      WHERE state='human'
+        AND COALESCE(GREATEST(last_customer_message_at, last_agent_message_at, handoff_at), updated_at) < now() - ($1 * interval '1 hour')`,
+    [idleHours],
+  );
+  return r.rowCount ?? 0;
+}
+
+/** Closes a `human` chat by its external key `{platform}:{userId}` (Bitrix24 dialog-finish). True when one was closed. */
+export async function closeByExternalChat(pool: Pool, externalChatId: string): Promise<boolean> {
+  const i = externalChatId.indexOf(':');
+  if (i < 0) return false;
+  const r = await pool.query(
+    `UPDATE conversations SET state='closed', updated_at=now() WHERE platform=$1 AND external_user_id=$2 AND state='human'`,
+    [externalChatId.slice(0, i), externalChatId.slice(i + 1)],
+  );
+  return (r.rowCount ?? 0) > 0;
 }

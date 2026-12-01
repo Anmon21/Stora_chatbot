@@ -1,5 +1,10 @@
 import { z } from 'zod';
 
+const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'must be HH:MM (24h)');
+const tz = z.string().refine((v) => { try { new Intl.DateTimeFormat('en', { timeZone: v }); return true; } catch { return false; } }, 'must be a valid IANA timezone');
+const workDays = z.string().transform((v) => v.split(',').map((x) => Number(x.trim())))
+  .refine((a) => a.length > 0 && a.every((n) => Number.isInteger(n) && n >= 1 && n <= 7), 'must be a comma list of ISO weekdays 1 (Mon) to 7 (Sun)');
+
 const schema = z.object({
   PORT: z.coerce.number().default(3000),
   PUBLIC_BASE_URL: z.string().url(),
@@ -20,6 +25,22 @@ const schema = z.object({
   BITRIX_CLIENT_SECRET: z.string().min(1),
   BITRIX_DOMAIN: z.string().min(1),
   BITRIX_LINE_ID: z.coerce.number().int().positive(),
+  // TODO(team): working hours (spec default: Mon-Sat 09:00-18:00 Ulaanbaatar) and return-to-bot timeout (default 12 h).
+  WORK_DAYS: workDays.default([1, 2, 3, 4, 5, 6]),
+  WORK_OPEN: hhmm.default('09:00'),
+  WORK_CLOSE: hhmm.default('18:00'),
+  WORK_TZ: tz.default('Asia/Ulaanbaatar'),
+  RETURN_TO_BOT_HOURS: z.coerce.number().positive().default(12),
+
+  // TODO(team): providers/models to compare. Unset LLM_PROVIDER = no AI step (every non-lookup question goes to a human).
+  LLM_PROVIDER: z.preprocess((v) => (v === '' ? undefined : v), z.enum(['anthropic', 'openai']).optional()),
+  LLM_MODEL: z.string().optional(),
+  ANTHROPIC_API_KEY: z.string().optional(),
+  OPENAI_API_KEY: z.string().optional(),
+  LLM_TIMEOUT_MS: z.coerce.number().int().positive().default(15000),
+  LLM_MAX_TOKENS: z.coerce.number().int().positive().default(300),
+  FAQ_PATH: z.string().default('content/faq.md'),
+
   BITRIX_CONNECTOR_ID: z.string().regex(/^[a-z0-9_]+$/).default('stora_chatbot'),
 });
 
