@@ -149,13 +149,45 @@ export async function processInbound(d: PipelineDeps, i: Inbound): Promise<void>
   }
 }
 
-/** On startup, reprocess inbound messages stuck in `received` for over a minute. */
-export async function recoverPending(d: PipelineDeps, run: (key: string, f: () => Promise<void>) => Promise<void>): Promise<number> {
-  const rows = await q.pendingInbound(d.pool, 60);
-  for (const r of rows) {
-    void run(r.conversation_id, () => processInbound(d, {
-      messageId: r.id, conversationId: r.conversation_id, platform: r.platform, userId: r.external_user_id, mid: r.external_message_id, text: r.text,
-    }));
-  }
-  return rows.length;
+/** Inbound rows this process has taken on, so recovery never takes them again. */
+export type InboundTracker = {
+  /** queued or being processed */ active: Set<string>;
+  /** processed, but the final status write failed: the customer may have been answered, so never again in this process */
+  unrecorded: Set<string>;
+};
+
+export type QueueDeps = PipelineDeps & {
+  run: <T>(key: string, task: () => Promise<T>) => Promise<T>; // per-conversation serial queue
+  inbound?: InboundTracker;
+};
+
+/**
+ * Processes an inbound message on its conversation's queue (webhook and recovery alike). Inside the queue the row is
+ * checked again, so a message queued twice is answered once. Never rejects.
+ */
+export function enqueueInbound(d: QueueDeps, i: Inbound): Promise<void> {
+  d.inbound?.active.add(i.messageId);
+  return d.run(i.conversationId, async () => {
+    try {
+      let waiting: boolean;
+      try {
+        waiting = await q.isInboundReceived(d.pool, i.messageId);
+      } catch (e) {
+        // Not attempted: the next sweep takes it again.
+        d.log.error({ err: (e as Error).message }, 'checking a queued message failed');
+        d.alert?.('processing_failed');
+        return;
+      }
+      if (!waiting) return;
+      try {
+        await processInbound(d, i);
+      } catch (e) {
+        // processInbound throws only when it could not record the outcome (it has logged and alerted already).
+        d.inbound?.unrecorded.add(i.messageId);
+        d.log.error({ err: (e as Error).message }, 'message status not recorded; it will not be retried by this process');
+      }
+    } finally {
+      d.inbound?.active.delete(i.messageId);
+    }
+  });
 }

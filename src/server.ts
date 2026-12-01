@@ -4,14 +4,15 @@ import type { Pool } from './db/index.js';
 import type { Logger } from './logger.js';
 import { verifyMetaSignature } from './meta/signature.js';
 import { parseWebhook, type InboundEvent } from './meta/webhook.js';
-import { processInbound, type PipelineDeps } from './core/pipeline.js';
+import { enqueueInbound, type QueueDeps } from './core/pipeline.js';
 import { loadAuth, saveAuth } from './bitrix/auth.js';
 import { extractAgentMessages, extractFinishedChats, parseBitrixBody, tokensMatch } from './bitrix/events.js';
-import { handleAgentMessage } from './core/agent-reply.js';
+import { handleAgentMessage, type AgentReplyDeps } from './core/agent-reply.js';
 import * as q from './db/queries.js';
 
-export type Deps = PipelineDeps & {
-  run: <T>(key: string, task: () => Promise<T>) => Promise<T>; // per-conversation serial queue
+export type Deps = QueueDeps & AgentReplyDeps & {
+  /** Counts work started outside the queue (agent replies), so a shutdown waits for it. */
+  track?: <T>(work: Promise<T>) => Promise<T>;
   fetchImpl?: typeof fetch;
 };
 
@@ -92,10 +93,10 @@ export function buildServer(deps: Deps): FastifyInstance {
     // Respond 200 first, process asynchronously.
     setImmediate(() => {
       for (const item of queued) {
-        void deps.run(item.conversationId, () => processInbound(deps, {
+        void enqueueInbound(deps, {
           messageId: item.messageId, conversationId: item.conversationId, platform: item.ev.platform,
           userId: item.ev.externalUserId, mid: item.ev.mid, text: item.ev.text,
-        }));
+        });
       }
     });
     return reply.code(200).send('ok');
@@ -150,10 +151,11 @@ export function buildServer(deps: Deps): FastifyInstance {
       const msgs = extractAgentMessages(body);
       setImmediate(() => {
         for (const m of msgs) {
-          handleAgentMessage(deps, m).catch((e) => {
+          const work = handleAgentMessage(deps, m).catch((e) => {
             log.error({ err: (e as Error).message }, 'agent message handling failed');
             deps.alert?.('processing_failed');
           });
+          deps.track?.(work);
         }
       });
     } else if (event === 'ONIMCONNECTORDIALOGFINISH') {

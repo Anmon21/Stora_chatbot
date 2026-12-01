@@ -3,7 +3,7 @@ import pg from 'pg';
 import { migrate } from '../src/db/migrate.js';
 import { loadConfig } from '../src/config.js';
 import { createLogger } from '../src/logger.js';
-import { processInbound, recoverPending, type Inbound, type PipelineDeps } from '../src/core/pipeline.js';
+import { processInbound, type Inbound, type PipelineDeps } from '../src/core/pipeline.js';
 import { MockOrderService } from '../src/orders/mock.js';
 import { OrderServiceDown, withTimeoutAndRetry } from '../src/orders/resilient.js';
 import { createRateLimiter } from '../src/core/rate-limit.js';
@@ -121,20 +121,6 @@ d('pipeline against Postgres (mock Meta and Bitrix24)', () => {
     expect(a).not.toBeNull();
     expect(b).toBeNull();
   });
-  it('recovery reprocesses stale received messages only', async () => {
-    const c = await q.upsertConversation(pool, 'messenger', 'U9', new Date());
-    await q.insertMessage(pool, { conversationId: c.id, direction: 'in', sender: 'customer', text: '99112233', externalMessageId: 'old' });
-    await q.insertMessage(pool, { conversationId: c.id, direction: 'in', sender: 'customer', text: '99112233', externalMessageId: 'fresh' });
-    await pool.query(`UPDATE messages SET created_at = now() - interval '5 minutes' WHERE external_message_id='old'`);
-    const tasks: Array<Promise<void>> = [];
-    const count = await recoverPending(deps, (_k, f) => { const p = f(); tasks.push(p); return p; });
-    await Promise.all(tasks);
-    expect(count).toBe(1);
-    expect(sent).toHaveLength(1);
-    const st = await pool.query(`SELECT external_message_id, status FROM messages WHERE direction='in' ORDER BY id`);
-    expect(st.rows).toEqual([{ external_message_id: 'old', status: 'processed' }, { external_message_id: 'fresh', status: 'received' }]);
-  });
-
   describe('Day 3: keyword, AI, working hours', () => {
     const FAQ = 'Хураамж: 5%';
     it('keyword hands off without calling the LLM', async () => {

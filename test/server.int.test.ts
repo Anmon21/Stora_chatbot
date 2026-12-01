@@ -169,6 +169,35 @@ d('failure cases at the HTTP routes', () => {
     await vi.waitFor(() => expect(delivered).toEqual([101])); // the delivery status is the handler's last step
     expect(sent).toEqual(['Сайн байна уу']);
   });
+  it('agent message handling is tracked, so a shutdown waits for it; a Meta message goes through the inbound tracker', async () => {
+    const tracked: Array<Promise<unknown>> = [];
+    const inboundTracker = { active: new Set<string>(), unrecorded: new Set<string>() };
+    start({ track: (p) => { tracked.push(p); return p; }, inbound: inboundTracker });
+    await q.upsertConversation(pool, 'messenger', 'U1', new Date(MONDAY_10_LOCAL.getTime() - 3600_000));
+    await saveAuth(pool, {
+      accessToken: 'test_access', refreshToken: 'test_refresh', expiresAt: new Date(Date.now() + 3600_000),
+      domain: 'x.bitrix24.com', memberId: 'test_member', applicationToken: 'test_app_token',
+    });
+    const res = await app.inject({
+      method: 'POST', url: '/webhooks/bitrix', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      payload: qs.stringify({
+        event: 'ONIMCONNECTORMESSAGEADD', auth: { application_token: 'test_app_token' },
+        data: { MESSAGES: [{ im: { message_id: 102, chat_id: 5 }, chat: { id: 'messenger:U1' }, message: { text: 'Сайн байна уу' } }] },
+      }),
+    });
+    expect(res.statusCode).toBe(200);
+    await new Promise((r) => setImmediate(r));
+    expect(tracked).toHaveLength(1);
+    await Promise.all(tracked);
+    expect(delivered).toEqual([102]);
+
+    expect((await postMeta(delivery('99112233'))).statusCode).toBe(200);
+    await new Promise((r) => setImmediate(r));
+    expect(inboundTracker.active.size).toBe(1);
+    await processed();
+    expect(inboundTracker.active.size).toBe(0);
+    expect((await inbound())[0].status).toBe('processed');
+  });
 
   it('a hanging Order API: ORDER_SERVICE_DOWN, handoff, alert', async () => {
     const hang = vi.fn(() => new Promise<never>(() => {}));

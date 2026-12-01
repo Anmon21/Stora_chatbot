@@ -101,14 +101,65 @@ export type PendingMessage = {
   id: string; conversation_id: string; platform: Platform; external_user_id: string; external_message_id: string; text: string | null;
 };
 
-/** Inbound messages still `received` after `olderThanSeconds` (crash recovery on startup). */
-export async function pendingInbound(pool: Pool, olderThanSeconds = 60): Promise<PendingMessage[]> {
+/** Which rows recovery takes: created before a time (startup), or older than some seconds by the database clock (sweep). */
+export type Cutoff = { createdBefore: Date } | { olderThanSeconds: number };
+const cutoffParams = (c: Cutoff) => ['createdBefore' in c ? c.createdBefore : null, 'olderThanSeconds' in c ? c.olderThanSeconds : null];
+/** SQL condition on m.created_at; takes the two cutoffParams as $1 and $2. */
+const BEFORE_CUTOFF = `m.created_at < COALESCE($1::timestamptz, now() - ($2::int * interval '1 second'))`;
+
+/** The database clock, which also stamps `created_at`. */
+export async function databaseNow(pool: Pool): Promise<Date> {
+  return (await pool.query<{ now: Date }>('SELECT now() AS now')).rows[0]!.now;
+}
+
+/**
+ * Inbound messages still `received` from before the cutoff and under 24 hours old (crash recovery), oldest first.
+ * `exclude`: ids this process has already taken on.
+ */
+export async function pendingInbound(pool: Pool, cutoff: Cutoff, exclude: string[] = []): Promise<PendingMessage[]> {
   const r = await pool.query<PendingMessage>(
     `SELECT m.id, m.conversation_id, c.platform, c.external_user_id, m.external_message_id, m.text
        FROM messages m JOIN conversations c ON c.id = m.conversation_id
-      WHERE m.status='received' AND m.direction='in' AND m.created_at < now() - ($1 || ' seconds')::interval
+      WHERE m.status='received' AND m.direction='in' AND ${BEFORE_CUTOFF}
+        AND m.created_at >= now() - interval '24 hours' AND NOT (m.id = ANY($3::bigint[]))
       ORDER BY m.id`,
-    [String(olderThanSeconds)],
+    [...cutoffParams(cutoff), exclude],
+  );
+  return r.rows;
+}
+
+/** True while an inbound row is still waiting to be processed. */
+export async function isInboundReceived(pool: Pool, id: string): Promise<boolean> {
+  const r = await pool.query(`SELECT 1 FROM messages WHERE id=$1 AND direction='in' AND status='received'`, [id]);
+  return (r.rowCount ?? 0) > 0;
+}
+
+/**
+ * Inbound messages still `received` after 24 hours are not answered any more: marks them `failed` (so retention can
+ * clear their text) and returns how many. `exclude`: ids queued or being processed right now.
+ */
+export async function expireOldInbound(pool: Pool, exclude: string[] = []): Promise<number> {
+  const r = await pool.query(
+    `UPDATE messages SET status='failed', meta_json = meta_json || '{"error":"not answered: still unprocessed after 24 hours"}'::jsonb
+      WHERE direction='in' AND status='received' AND created_at < now() - interval '24 hours' AND NOT (id = ANY($1::bigint[]))`,
+    [exclude],
+  );
+  return r.rowCount ?? 0;
+}
+
+/**
+ * Agent replies still `received` from before the cutoff: a stopped process left them, and Bitrix24 already got its 200
+ * so it will not resend. Marks them `failed` in one UPDATE, so each row is returned to exactly one caller.
+ * `exclude`: rows whose send is in progress in this process.
+ */
+export async function failStuckAgentRows(pool: Pool, cutoff: Cutoff, exclude: string[] = []): Promise<Array<{ id: string; platform: Platform; external_user_id: string }>> {
+  const r = await pool.query<{ id: string; platform: Platform; external_user_id: string }>(
+    `UPDATE messages m SET status='failed', meta_json = m.meta_json || '{"error":"interrupted: delivery not confirmed"}'::jsonb
+       FROM conversations c
+      WHERE c.id = m.conversation_id AND m.direction='out' AND m.sender='agent' AND m.status='received'
+        AND ${BEFORE_CUTOFF} AND NOT (m.id = ANY($3::bigint[]))
+      RETURNING m.id, c.platform, c.external_user_id`,
+    [...cutoffParams(cutoff), exclude],
   );
   return r.rows;
 }
