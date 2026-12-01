@@ -517,10 +517,11 @@ Requested to close the gaps from the first (haiku) pass. Three opus agents ran i
 - Handoff notice uses `HANDOFF_CLOSED_HOURS` outside working hours (the handoff still happens).
 - Agent replies: ≤24 h normal send; 24 h–7 d `HUMAN_AGENT` tag; later, or no recorded customer message, not sent: row `failed` and a `[SYSTEM]` notice in the Bitrix24 chat. Any Meta send failure also notifies the agent. `handleAgentMessage` moved out of `server.ts`.
 - Return to bot: `OnImConnectorDialogFinish` (only `session.closed = 'Y'`) closes the chat; a 10-minute sweep closes `human` chats idle for `RETURN_TO_BOT_HOURS` (12).
+- Review fixes (opus review of the branch): LLM masking now covers phones with spaces/dots/dashes and full-width digits; a delivered agent reply sets the chat back to `human` (the idle sweep may have closed it overnight); if an AI reply fails to send, the customer is handed off; handoff sends history to Bitrix24 *before* setting `state=human` (a Bitrix24 failure leaves the chat in `bot`, message `failed`).
 - Config: `WORK_*`, `RETURN_TO_BOT_HOURS`, `LLM_*`, `FAQ_PATH`. Test files now run serially (shared throwaway DB).
 
 **Tested**
-- Typecheck and build clean. 130 tests pass, including the integration tests against a throwaway Postgres (Meta, Bitrix24 and LLM mocked): keyword/AI/handoff paths, invalid LLM output, closed hours, window logic, failure notices, sweep and close event.
+- Typecheck and build clean. 141 tests pass, including the integration tests against a throwaway Postgres (Meta, Bitrix24 and LLM mocked): keyword/AI/handoff paths, invalid LLM output, closed hours, window logic, failure notices, sweep and close event.
 
 **Not verified**
 - Everything live: HUMAN_AGENT tag on Messenger and the Instagram body shape; a real LLM call with either provider (field names written from published shapes, model not chosen); `[SYSTEM]` notice (sent via `imconnector.send.messages`, so it appears customer-side); which of `chat.id` / `connector.chat_id` the dialog-finish event uses for our id; whether a closed session reopens; history as first Bitrix24 message.
@@ -531,3 +532,16 @@ Requested to close the gaps from the first (haiku) pass. Three opus agents ran i
 - `content/faq.md`, LLM provider/model choice and keys, working hours and timeout confirmation, keyword list review; Meta/Bitrix24 credentials (Day 1 items); Order API, order regex, status mapping (Day 2 items).
 
 **Next (Day 4)**: `scripts/eval-llm.ts`, integration tests for failure cases, rate limiting and timeouts review, alerts to `ALERT_WEBHOOK_URL`, deployment, `docs/app-review.md`.
+
+**Day 3 status:** code-complete and tested against mocks. The acceptance (full loop with test accounts) is NOT met: it needs credentials and a public HTTPS URL.
+
+**Deferred minors (Day 4 candidates)**
+- History `slice(0,-1)` is wrong when Meta batches several messages in one POST (use `id < messageId`).
+- An agent-reply row stuck in `received` after a crash is treated as a duplicate on redelivery.
+- Every Meta send error gives the same agent notice; error code 10 at exactly 24 h should retry with `HUMAN_AGENT`.
+- Attachment-only / BB-only agent messages become empty text and fail at Meta with a misleading notice.
+- `notifyAgent` ignores `SUCCESS=false` from Bitrix24.
+- Order codes under 6 digits reach the LLM while `ORDER_NUMBER_REGEX` is unset.
+- Closed-hours notice always names `WORK_OPEN`, not the next working day (Saturday evening, Sunday).
+- Anthropic may reject a history starting with an assistant turn (falls back to handoff).
+- Idle sweep also closes unanswered `human` chats after 12 h (night/weekend); an agent reply reopens them.
