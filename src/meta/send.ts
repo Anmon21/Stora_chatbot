@@ -11,20 +11,23 @@ export class MetaSendError extends Error {
 }
 
 /**
- * Sends a text message. Day 1: standard RESPONSE only (24h window logic and HUMAN_AGENT tag come on Day 3).
+ * Sends a text message. Standard RESPONSE by default; `humanAgent` adds the HUMAN_AGENT tag (window choice is in meta/window.ts).
  * Messenger: POST graph.facebook.com/{ver}/{PAGE_ID}/messages, Page token.
  * Instagram (Unified login): POST graph.facebook.com/{ver}/{IG_ID}/messages, Bearer system-user token.
  * New Meta apps (since late Oct 2026) no longer offer Instagram Login, whose host was graph.instagram.com.
  */
+/** humanAgent: send with the HUMAN_AGENT tag (customer's last message is 24h to 7d old). */
+export type SendOptions = { humanAgent?: boolean };
+
 export function createMetaSender(cfg: Config, fetchImpl: typeof fetch = fetch) {
   /** Long text is split (Instagram limit is 1000 bytes; the same limit is applied to Messenger). Returns the last message id. */
-  return async function send(platform: Platform, recipientId: string, text: string): Promise<SendResult> {
+  return async function send(platform: Platform, recipientId: string, text: string, opts: SendOptions = {}): Promise<SendResult> {
     let last: SendResult | undefined;
-    for (const part of splitByBytes(text)) last = await sendOne(platform, recipientId, part);
-    return last ?? sendOne(platform, recipientId, text);
+    for (const part of splitByBytes(text)) last = await sendOne(platform, recipientId, part, opts);
+    return last ?? sendOne(platform, recipientId, text, opts);
   };
 
-  async function sendOne(platform: Platform, recipientId: string, text: string): Promise<SendResult> {
+  async function sendOne(platform: Platform, recipientId: string, text: string, opts: SendOptions): Promise<SendResult> {
     let url: string;
     let token: string | undefined;
     let body: Record<string, unknown>;
@@ -36,6 +39,12 @@ export function createMetaSender(cfg: Config, fetchImpl: typeof fetch = fetch) {
       token = cfg.INSTAGRAM_TOKEN;
       url = `https://graph.facebook.com/${cfg.META_GRAPH_VERSION}/${cfg.INSTAGRAM_ACCOUNT_ID ?? 'me'}/messages`;
       body = { recipient: { id: recipientId }, message: { text } };
+    }
+    if (opts.humanAgent) {
+      // 24h-7d window: Human Agent message tag. UNVERIFIED with a live call (Messenger shape from the Send API docs;
+      // the Instagram body is assumed identical). Needs the Human Agent permission/feature on the app.
+      body.messaging_type = 'MESSAGE_TAG';
+      body.tag = 'HUMAN_AGENT';
     }
     if (!token) throw new MetaSendError(`No access token configured for ${platform}`, 0);
 

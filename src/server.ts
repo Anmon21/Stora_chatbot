@@ -3,19 +3,17 @@ import type { Config } from './config.js';
 import type { Pool } from './db/index.js';
 import type { Logger } from './logger.js';
 import { verifyMetaSignature } from './meta/signature.js';
-import { parseWebhook, type InboundEvent, type Platform } from './meta/webhook.js';
+import { parseWebhook, type InboundEvent } from './meta/webhook.js';
 import { processInbound, type PipelineDeps } from './core/pipeline.js';
 import { loadAuth, saveAuth } from './bitrix/auth.js';
 import { extractAgentMessages, parseBitrixBody, tokensMatch } from './bitrix/events.js';
+import { handleAgentMessage } from './core/agent-reply.js';
 import * as q from './db/queries.js';
 
 export type Deps = PipelineDeps & {
   run: <T>(key: string, task: () => Promise<T>) => Promise<T>; // per-conversation serial queue
   fetchImpl?: typeof fetch;
 };
-
-const BB_TAGS = /\[\/?(?:b|i|u|s|url|br|code|quote|size|color|img|p)(?:=[^\]]*)?\]/gi;
-const stripBb = (s: string) => s.replace(BB_TAGS, '').trim();
 
 export function buildServer(deps: Deps): FastifyInstance {
   const { cfg, pool, log } = deps;
@@ -122,31 +120,4 @@ export function buildServer(deps: Deps): FastifyInstance {
   });
 
   return app;
-}
-
-async function handleAgentMessage(deps: Deps, m: ReturnType<typeof extractAgentMessages>[number]) {
-  const { pool, log } = deps;
-  const i = m.externalChatId.indexOf(':');
-  const platform = m.externalChatId.slice(0, i) as Platform;
-  const userId = m.externalChatId.slice(i + 1);
-  if (i < 0 || (platform !== 'messenger' && platform !== 'instagram')) {
-    log.warn('agent message for unknown chat id'); return;
-  }
-  const conv = await q.findConversation(pool, platform, userId);
-  if (!conv) { log.warn('agent message for unknown conversation'); return; }
-  const text = stripBb(m.text);
-  const bxId = `bx:${m.bitrixMessageId}`;
-  const rowId = await q.insertMessage(pool, { conversationId: conv.id, direction: 'out', sender: 'agent', text, externalMessageId: bxId, route: 'forward', status: 'received' });
-  if (!rowId) return; // duplicate event
-  try {
-    const sent = await deps.sendMeta(platform, userId, text);
-    await q.setMessageStatus(pool, rowId, 'sent', { meta_message_id: sent.messageId });
-    await q.touchAgentMessage(pool, conv.id);
-    await deps.bitrix.sendDeliveryStatus({
-      bitrixMessageId: m.bitrixMessageId, bitrixChatId: m.bitrixChatId, externalMessageId: sent.messageId, chatId: m.externalChatId,
-    });
-  } catch (e) {
-    log.error({ err: (e as Error).message }, 'delivering agent message failed');
-    await q.setMessageStatus(pool, rowId, 'failed', { error: (e as Error).message });
-  }
 }

@@ -32,3 +32,31 @@ describe('createMetaSender', () => {
     expect(JSON.parse(init.body as string).messaging_type).toBe('RESPONSE');
   });
 });
+
+describe('createMetaSender HUMAN_AGENT', () => {
+  it('Messenger with humanAgent sends MESSAGE_TAG / HUMAN_AGENT', async () => {
+    const f = okFetch();
+    await createMetaSender(cfg, f as unknown as typeof fetch)('messenger', 'U1', 'hi', { humanAgent: true });
+    const body = JSON.parse((f.mock.calls[0] as unknown as [string, RequestInit])[1].body as string);
+    expect(body).toMatchObject({ messaging_type: 'MESSAGE_TAG', tag: 'HUMAN_AGENT', recipient: { id: 'U1' }, message: { text: 'hi' } });
+  });
+  it('Messenger without humanAgent is still RESPONSE with no tag', async () => {
+    const f = okFetch();
+    await createMetaSender(cfg, f as unknown as typeof fetch)('messenger', 'U1', 'hi');
+    const body = JSON.parse((f.mock.calls[0] as unknown as [string, RequestInit])[1].body as string);
+    expect(body.messaging_type).toBe('RESPONSE');
+    expect(body.tag).toBeUndefined();
+  });
+  it('Instagram with humanAgent carries the tag', async () => {
+    const f = okFetch();
+    await createMetaSender(cfg, f as unknown as typeof fetch)('instagram', 'U1', 'hi', { humanAgent: true });
+    const body = JSON.parse((f.mock.calls[0] as unknown as [string, RequestInit])[1].body as string);
+    expect(body).toMatchObject({ messaging_type: 'MESSAGE_TAG', tag: 'HUMAN_AGENT' });
+  });
+  it('tags every part of a split message', async () => {
+    const f = okFetch();
+    await createMetaSender(cfg, f as unknown as typeof fetch)('messenger', 'U1', 'я'.repeat(800), { humanAgent: true });
+    expect(f.mock.calls.length).toBeGreaterThan(1);
+    for (const c of f.mock.calls) expect(JSON.parse((c as unknown as [string, RequestInit])[1].body as string).tag).toBe('HUMAN_AGENT');
+  });
+});
