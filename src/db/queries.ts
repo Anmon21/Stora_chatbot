@@ -185,7 +185,7 @@ export async function closeIdleHumanConversations(pool: Pool, idleHours: number)
 
 /**
  * Retention: sets the text of messages older than `days` to NULL; the rows and their metadata stay. Returns how many.
- * Inbound rows still `received` are skipped: startup recovery needs their text to process them.
+ * Inbound rows still `received` are skipped: recovery needs their text. It marks them `failed` after 24 hours.
  */
 export async function deleteOldMessageText(pool: Pool, days: number): Promise<number> {
   const r = await pool.query(

@@ -218,7 +218,7 @@ changed):
 | Free Gemini tier | The page does not say that Google may use free-tier content and have people review it. The team's plan is the free tier for fictional test data only, and the paid tier before real customers. A reviewer's messages that reach the AI step also go to the model |
 | "Access tokens and secrets are stored only in server configuration" | Not accurate: the Bitrix24 access, refresh and application tokens are stored in the database |
 | Finding a person's data "by Messenger or Instagram name" | The bot stores Meta's user ID, not names, and there is no lookup or deletion tool. The chat name in Bitrix24 shows only the last 4 characters of the ID. TODO(team): write the deletion procedure and test it |
-| "Message text is deleted automatically after 90 days" | Covers this database only: Bitrix24 chats and database backups keep copies. The job runs daily. A message stuck unprocessed keeps its text until it is reprocessed, and stored error messages from Meta or Bitrix24 are never purged |
+| "Message text is deleted automatically after 90 days" | Covers this database only: Bitrix24 chats and database backups keep copies. The job runs daily. While the app runs, a message left unprocessed is processed within 24 hours or marked failed, and its text is then deleted on the normal schedule. Stored error messages from Meta or Bitrix24 are never purged |
 | Phone and order numbers "are not sent to any AI service" | Phone numbers and runs of 6 or more digits are masked. While `ORDER_NUMBER_REGEX` is empty, a shorter order code would reach the AI |
 | Instagram | Mentioned, although this submission is Messenger only |
 
@@ -290,8 +290,10 @@ Nothing below is ticked: none of it has been done and verified.
       that applies; needs a code change.
 - [ ] **Opt-out honoured** `[S12]`. **Not met:** the code has no opt-out command and stores no opt-out.
       A request to stop is treated as an ordinary message, and staff can still reply to that chat.
-- [ ] **24-hour window** `[S5]`. Bot replies follow an incoming message, but a message left unprocessed
-      after a crash is processed, and a reply attempted, at the next restart however old it is.
+- [ ] **24-hour window** `[S5]`. Bot replies follow an incoming message. A message left unprocessed by
+      a restart or crash is processed at the next start only while it is under 24 hours old (counted
+      from when the bot stored it); an older one is marked failed and alerted, never answered. Tested
+      against fakes and a local Docker restart only.
 - [ ] Page shows support contact information `[S12]`. TODO(team).
 - [ ] No promotional content in tagged messages `[S12]`. The code does not check content: staff rule.
 - [ ] Never ask for card or account numbers `[S12]`. The fixed messages do not; the AI prompt has no

@@ -60,7 +60,7 @@ Edit `.env`. Generate random values with `openssl rand -hex 24`.
 | `BITRIX_DOMAIN` | The portal host name only, e.g. `yourportal.bitrix24.com` |
 | `BITRIX_CLIENT_ID`, `BITRIX_CLIENT_SECRET` | From the Bitrix24 local app (step 7). Put any placeholder text until you have them |
 | `BITRIX_LINE_ID` | Numeric ID of the new test Open Channel (step 7). Until you have it, put `999999999`, which is not a real line. Never guess a small number such as `1`: it may be a **live** line |
-| `GEMINI_API_KEY`, `LLM_MODEL`, `LLM_THINKING_LEVEL` | Optional. The AI step is off unless the key, the model **and** `content/faq.md` all exist. `gemini-3.8-flash` needs `LLM_THINKING_LEVEL=low` or higher |
+| `GEMINI_API_KEY`, `LLM_MODEL`, `LLM_THINKING_LEVEL` | Optional. The AI step is off unless the key, the model **and** `content/faq.md` all exist. `gemini-3.8-flash` needs `LLM_THINKING_LEVEL=low` or higher. A leading `models/` in `LLM_MODEL` is ignored |
 | `ALERT_WEBHOOK_URL` | Optional but recommended: receives error alerts as `{"text": "..."}`. Treat it as a secret |
 | `RETENTION_DAYS` | Empty means 90, which is what `docs/privacy.html` promises |
 
@@ -219,6 +219,22 @@ docker compose logs --since 1m app        # no "FAQ missing or empty" warning
 After editing `.env`, run `docker compose up -d`. `docker compose restart` does **not** re-read
 `.env`.
 
+### Restarts and interrupted messages
+
+`docker compose restart app`, `stop` and an update stop the app gracefully: it stops taking
+requests and finishes the messages in progress, for up to 8 seconds (Compose allows it 10), then
+exits. What it could not finish, or what a crash interrupted, is handled when the app starts again.
+A check every 10 minutes does the same for messages left unprocessed for over 5 minutes while the
+app runs, except those it already tried in that run (a message it may have answered without
+recording it is never retried by the same run):
+
+- A customer message under 24 hours old is processed then, so the customer may get the reply late.
+  If the app stopped just after sending a reply but before recording it, that reply is sent again.
+- A customer message 24 hours old or more is not answered: it is marked failed and an alert is sent.
+- A staff reply that was being delivered is **not** sent again (the customer may already have it):
+  it is marked failed, the agent sees a `[SYSTEM]` "not delivered" message in the chat, and an
+  alert is sent. The agent decides whether to send it again.
+
 ### Logs
 
 ```sh
@@ -298,8 +314,14 @@ docker compose up -d --wait --wait-timeout 180
 curl https://bot.example.com/health
 ```
 
+**Go on only if `RESTORED` was printed.** After `RESTORE FAILED`, **do not delete `stora_old`**:
+the live database was not replaced, so a `stora_old` that exists is from an earlier restore and may
+be the only copy of that data. Read the error above the message, fix it, and run the commands again.
+
 The app stops only for the swap, and the `docker compose up` line starts it again either way. At
-startup it applies any migration that the restored data does not have yet. The two renames
+startup it applies any migration that the restored data does not have yet, and handles messages the
+backup caught unfinished as after a restart (see "Restarts and interrupted messages"): a customer
+message under 24 hours old may be answered again. The two renames
 succeed or fail together. If the swap fails with `database "stora_old" already exists`, an earlier
 restore was not cleaned up (see below).
 
