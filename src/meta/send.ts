@@ -13,7 +13,8 @@ export class MetaSendError extends Error {
 /**
  * Sends a text message. Day 1: standard RESPONSE only (24h window logic and HUMAN_AGENT tag come on Day 3).
  * Messenger: POST graph.facebook.com/{ver}/{PAGE_ID}/messages, Page token.
- * Instagram (Instagram Login): POST graph.instagram.com/{ver}/{IG_ID}/messages, Bearer IG token.
+ * Instagram (Unified login): POST graph.facebook.com/{ver}/{IG_ID}/messages, Bearer system-user token.
+ * New Meta apps (since late Oct 2026) no longer offer Instagram Login, whose host was graph.instagram.com.
  */
 export function createMetaSender(cfg: Config, fetchImpl: typeof fetch = fetch) {
   /** Long text is split (Instagram limit is 1000 bytes; the same limit is applied to Messenger). Returns the last message id. */
@@ -33,7 +34,7 @@ export function createMetaSender(cfg: Config, fetchImpl: typeof fetch = fetch) {
       body = { recipient: { id: recipientId }, messaging_type: 'RESPONSE', message: { text } };
     } else {
       token = cfg.INSTAGRAM_TOKEN;
-      url = `https://graph.instagram.com/${cfg.META_GRAPH_VERSION}/${cfg.INSTAGRAM_ACCOUNT_ID ?? 'me'}/messages`;
+      url = `https://graph.facebook.com/${cfg.META_GRAPH_VERSION}/${cfg.INSTAGRAM_ACCOUNT_ID ?? 'me'}/messages`;
       body = { recipient: { id: recipientId }, message: { text } };
     }
     if (!token) throw new MetaSendError(`No access token configured for ${platform}`, 0);
