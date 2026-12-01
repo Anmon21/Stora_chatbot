@@ -1,6 +1,9 @@
 services:
   app:
     build: .
+    # A small init process runs as PID 1 and passes SIGTERM on to node, which then finishes the messages in progress
+    # (up to 8 s, under Docker's 10 s) before exiting.
+    init: true
     env_file: .env
     environment:
       DATABASE_URL: postgres://stora:${POSTGRES_PASSWORD:-stora}@db:5432/stora
