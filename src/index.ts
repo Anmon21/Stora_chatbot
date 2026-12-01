@@ -10,7 +10,7 @@ import { MockOrderService } from './orders/mock.js';
 import { withTimeoutAndRetry } from './orders/resilient.js';
 import { createRateLimiter } from './core/rate-limit.js';
 import { createKeyedQueue } from './core/keyed-queue.js';
-import { closeIdleHumanConversations } from './db/queries.js';
+import { closeIdleHumanConversations, deleteOldMessageText } from './db/queries.js';
 import { recoverPending } from './core/pipeline.js';
 import { createLlmClient } from './llm/client.js';
 import { createAlerter } from './core/alerts.js';
@@ -41,6 +41,16 @@ const app = buildServer(deps);
 await app.listen({ port: cfg.PORT, host: '0.0.0.0' });
 const recovered = await recoverPending(deps, run);
 if (recovered) log.info({ recovered }, 'reprocessing unprocessed messages after startup');
+
+// Retention: message text older than RETENTION_DAYS is deleted at startup and then daily, as the privacy page promises.
+const purgeOldText = () => deleteOldMessageText(pool, cfg.RETENTION_DAYS)
+  .then((n) => log.info({ cleared: n }, 'old message text deleted'))
+  .catch((e) => {
+    log.error({ err: (e as Error).message }, 'message text deletion failed');
+    alert('processing_failed');
+  });
+void purgeOldText();
+setInterval(() => void purgeOldText(), 24 * 60 * 60_000).unref();
 
 // Return to the bot: a human chat with no activity for RETURN_TO_BOT_HOURS is closed (the next message starts in `bot`).
 setInterval(() => {

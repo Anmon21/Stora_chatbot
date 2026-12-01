@@ -45,6 +45,9 @@ const schema = z.object({
   // Receives error alerts as a JSON POST {"text": ...}. Empty = alerts are only logged.
   ALERT_WEBHOOK_URL: z.string().transform((v) => v || undefined)
     .refine((v) => !v || (URL.canParse(v) && /^https?:$/.test(new URL(v).protocol)), 'must be an http(s) URL').optional(),
+
+  // Days before stored message text is deleted (the privacy page says 90). Blank must mean the default, never 0.
+  RETENTION_DAYS: z.preprocess((v) => (v === '' ? undefined : v), z.coerce.number().int().positive().default(90)),
 }).superRefine((c, ctx) => {
   // These models reject `minimal`: without this check every AI call would fail and every chat would go to a human.
   if (c.LLM_THINKING_LEVEL === 'minimal' && /^gemini-(3\.8-flash|4-)/.test(c.LLM_MODEL ?? '')) {

@@ -43,3 +43,10 @@ describe('loadConfig ALERT_WEBHOOK_URL', () => {
   it('accepts an https URL', () => expect(loadConfig({ ...base, ALERT_WEBHOOK_URL: 'https://hooks.example.com/x' }).ALERT_WEBHOOK_URL).toBe('https://hooks.example.com/x'));
   it.each(['not a url', 'hooks.example.com:443/x'])('rejects %s', (v) => expect(() => loadConfig({ ...base, ALERT_WEBHOOK_URL: v })).toThrow(/ALERT_WEBHOOK_URL/));
 });
+
+describe('loadConfig RETENTION_DAYS', () => {
+  it('defaults to 90', () => expect(loadConfig(base).RETENTION_DAYS).toBe(90));
+  it('treats RETENTION_DAYS= as the default, never 0', () => expect(loadConfig({ ...base, RETENTION_DAYS: '' }).RETENTION_DAYS).toBe(90));
+  it('accepts a positive whole number', () => expect(loadConfig({ ...base, RETENTION_DAYS: '30' }).RETENTION_DAYS).toBe(30));
+  it.each(['0', '-1', '1.5', ' ', 'ninety'])('rejects "%s"', (v) => expect(() => loadConfig({ ...base, RETENTION_DAYS: v })).toThrow(/RETENTION_DAYS/));
+});

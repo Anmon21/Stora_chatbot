@@ -132,6 +132,19 @@ export async function closeIdleHumanConversations(pool: Pool, idleHours: number)
   return r.rowCount ?? 0;
 }
 
+/**
+ * Retention: sets the text of messages older than `days` to NULL; the rows and their metadata stay. Returns how many.
+ * Inbound rows still `received` are skipped: startup recovery needs their text to process them.
+ */
+export async function deleteOldMessageText(pool: Pool, days: number): Promise<number> {
+  const r = await pool.query(
+    `UPDATE messages SET text=NULL
+      WHERE text IS NOT NULL AND NOT (status='received' AND direction='in') AND created_at < now() - ($1 * interval '1 day')`,
+    [days],
+  );
+  return r.rowCount ?? 0;
+}
+
 /** Closes a `human` chat by its external key `{platform}:{userId}` (Bitrix24 dialog-finish). True when one was closed. */
 export async function closeByExternalChat(pool: Pool, externalChatId: string): Promise<boolean> {
   const i = externalChatId.indexOf(':');
