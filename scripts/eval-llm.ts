@@ -67,7 +67,8 @@ async function main() {
       await sleep(ms);
     });
     const rows = await runModel(retrying, faq, questions, { delayMs, sleep: (ms) => sleep(ms), orderRegex });
-    console.log(`${model}: done, ${summarize(rows, priceFor(model, date)).errors} errors`);
+    const s = summarize(rows, priceFor(model, date));
+    console.log(`${model}: done, ${s.errors} errors, ${s.faulty} faulty`);
     results.push({ model, rows });
   }
   // 'wx' fails instead of overwriting a file that appeared during the run.

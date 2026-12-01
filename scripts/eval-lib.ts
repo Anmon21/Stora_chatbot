@@ -66,7 +66,11 @@ export function withRetry(llm: LlmClient, sleep: (ms: number) => Promise<void>, 
 }
 
 export type Row = Question & {
-  actual: 'answer' | 'handoff' | 'error';
+  /**
+   * faulty: the model returned unusable output (invalid JSON or a finish reason other than STOP). The live bot hands off
+   * then, but that is a fault, not a decision, so it is not scored.
+   */
+  actual: 'answer' | 'handoff' | 'faulty' | 'error';
   reply?: string;
   /** Why it was not an answer: needs_human, invalid or the error message, plus any finish reason other than STOP. */
   reason?: string;
@@ -92,10 +96,12 @@ export async function runModel(
       out.kind === 'handoff' ? (out.reason === 'error' ? error : out.reason) : undefined,
       finishReason === 'STOP' ? undefined : finishReason,
     ].filter(Boolean).join(', ');
+    const actual: Row['actual'] = out.kind === 'handoff' && out.reason === 'error' ? 'error'
+      : (finishReason !== undefined && finishReason !== 'STOP') || (out.kind === 'handoff' && out.reason === 'invalid') ? 'faulty'
+        : out.kind === 'reply' ? 'answer' : 'handoff';
     rows.push({
-      ...q, note,
-      actual: out.kind === 'reply' ? 'answer' : out.reason === 'error' ? 'error' : 'handoff',
-      ...(out.kind === 'reply' && { reply: out.reply }),
+      ...q, note, actual,
+      ...(actual === 'answer' && out.kind === 'reply' && { reply: out.reply }),
       ...(reason && { reason }),
       latencyMs, inputTokens, outputTokens, thoughtTokens,
     });
@@ -108,16 +114,20 @@ const percentile = (sorted: number[], p: number) => sorted[Math.ceil((p / 100) *
 const median = (sorted: number[]) =>
   sorted.length ? (sorted[(sorted.length - 1) >> 1]! + sorted[sorted.length >> 1]!) / 2 : null;
 
-/** Errors are not scored. Cost is the average over messages that reported token usage; thinking is billed as output. */
+/**
+ * Errors and faulty output are not scored. Cost is the average over model calls that reported token usage; thinking is
+ * billed as output.
+ */
 export function summarize(rows: Row[], price: Price) {
-  const scored = rows.filter((r) => r.actual !== 'error');
+  const scored = rows.filter((r) => r.actual === 'answer' || r.actual === 'handoff');
   const latencies = scored.flatMap((r) => r.latencyMs ?? []).sort((a, b) => a - b);
   const costs = rows.flatMap((r) => r.inputTokens === undefined ? []
     : [(r.inputTokens * price.input + ((r.outputTokens ?? 0) + (r.thoughtTokens ?? 0)) * price.output) / 1_000_000]);
   return {
     total: rows.length,
     scored: scored.length,
-    errors: rows.length - scored.length,
+    errors: rows.filter((r) => r.actual === 'error').length,
+    faulty: rows.filter((r) => r.actual === 'faulty').length,
     accuracy: scored.length ? scored.filter((r) => r.actual === r.expected).length / scored.length : null,
     wrongAnswers: scored.filter((r) => r.expected === 'handoff' && r.actual === 'answer').length,
     wrongHandoffs: scored.filter((r) => r.expected === 'answer' && r.actual === 'handoff').length,
@@ -141,7 +151,7 @@ export function renderReport(results: { model: string; rows: Row[] }[], date: Da
     const price = priceFor(model, date);
     const s = summarize(rows, price);
     return [
-      model, s.total, s.scored, s.errors,
+      model, s.total, s.scored, s.errors, s.faulty,
       orNa(s.accuracy, (a) => `${(a * 100).toFixed(1)}% (${s.scored - s.wrongAnswers - s.wrongHandoffs}/${s.scored})`),
       s.wrongAnswers, s.wrongHandoffs, orNa(s.medianLatencyMs), orNa(s.p95LatencyMs),
       orNa(s.costPer1000Usd, (c) => c.toFixed(2)), `${price.input.toFixed(2)} / ${price.output.toFixed(2)}`,
@@ -153,24 +163,39 @@ ${table(
     ['#', 'Question', 'Expected', 'Actual', 'Reason', 'Note', 'Latency ms', 'Reply', 'Verdict'],
     rows.map((r, i) => [i + 1, r.question, r.expected, r.actual, r.reason ?? '', r.note, r.latencyMs ?? '', r.reply ?? '', '']),
   )}`);
+  // Later prices come from the price table, so the report cannot disagree with it.
+  const changes = results.flatMap(({ model }) => {
+    const now = priceFor(model, date);
+    return (MODELS.find((m) => m.model === model)?.prices ?? []).filter((p) => p.from > day).map((p) => {
+      const ratio = p.input / now.input === p.output / now.output ? p.input / now.input : null;
+      const how = ratio === 2 ? 'double the' : ratio === null ? 'instead of the' : `${ratio}x the`;
+      return `- From ${p.from}, \`${model}\` costs ${p.input.toFixed(2)} / ${p.output.toFixed(2)} USD per 1M tokens (in / out), ${how} ${now.input.toFixed(2)} / ${now.output.toFixed(2)} used here.`;
+    });
+  });
   return `# Gemini evaluation, ${day}
 
 Costs are paid-tier prices in effect on ${day} (price table dated ${PRICE_TABLE_DATE}), also for a free-tier run.
 Thinking tokens are billed as output.
+${changes.length ? `\n${changes.join('\n')}\n` : ''}
+- Cost is per model call, not per customer message: messages the live bot answers by keyword or order lookup make no
+  call. Each question here is sent without conversation history, while the live bot also sends up to 6 earlier
+  messages, so the live cost per call is higher.
 
 - Handoff accuracy only measures whether the model answered or handed off as expected. It says nothing about whether
   an answer is correct: a person judges that in the empty Verdict column.
 - Wrong answers: a handoff was expected but the model answered. Wrong handoffs: the reverse.
 - Errors (the call failed) are not scored. If there are any, run again with another \`--out\` (for 429, also a larger
   \`--delay-ms\`).
-- Check Reason: \`invalid\` or a finish reason such as \`MAX_TOKENS\` is scored as a handoff but points to a fault.
+- Faulty rows are not scored: the model's output was unusable (Reason \`invalid\`, or a finish reason other than
+  \`STOP\` such as \`MAX_TOKENS\` or \`BLOCKED:...\`). The live bot hands off then, but a fault must not count as a
+  correct handoff. Many faulty rows point to a setting to fix (for example \`LLM_MAX_TOKENS\`).
 - Note \`keyword\` or \`lookup\`: the live bot handles this message before the model. The model was still asked.
 
 ## Summary
 
 ${table(
-    ['Model', 'Total', 'Scored', 'Errors', 'Handoff accuracy', 'Wrong answers', 'Wrong handoffs', 'Median latency ms',
-      'p95 latency ms', 'USD per 1,000 messages', 'USD per 1M tokens (in / out)'],
+    ['Model', 'Total', 'Scored', 'Errors', 'Faulty', 'Handoff accuracy', 'Wrong answers', 'Wrong handoffs', 'Median latency ms',
+      'p95 latency ms', 'USD per 1,000 model calls', 'USD per 1M tokens (in / out)'],
     summary,
   )}
 

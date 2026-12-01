@@ -106,7 +106,7 @@ describe('runModel', () => {
     expect(rows.map((r) => r.actual)).toEqual(['error', 'error']);
     expect(rows[0]!.reason).toBe('LLM request failed (429)');
     expect(summarize(rows, price)).toEqual({
-      total: 2, scored: 0, errors: 2, accuracy: null, wrongAnswers: 0, wrongHandoffs: 0,
+      total: 2, scored: 0, errors: 2, faulty: 0, accuracy: null, wrongAnswers: 0, wrongHandoffs: 0,
       medianLatencyMs: null, p95LatencyMs: null, costPer1000Usd: null,
     });
   });
@@ -115,14 +115,18 @@ describe('runModel', () => {
     expect(r).toMatchObject({ actual: 'handoff', reason: 'needs_human' });
     expect(JSON.stringify(r)).not.toContain('secret draft');
   });
-  it('turns invalid output into a handoff with its reason', async () => {
-    const [r] = await run(scripted(result('not json')).client, [q('a')]);
-    expect(r).toMatchObject({ actual: 'handoff', reason: 'invalid' });
+  it('marks invalid output as faulty, not as a handoff', async () => {
+    const [r] = await run(scripted(result('not json')).client, [q('a', 'handoff')]);
+    expect(r).toMatchObject({ actual: 'faulty', reason: 'invalid' });
     expect(r!.reply).toBeUndefined();
   });
-  it('adds a non-STOP finish reason to the reason', async () => {
-    const [r] = await run(scripted(result('', { finishReason: 'MAX_TOKENS' })).client, [q('a', 'handoff')]);
-    expect(r).toMatchObject({ actual: 'handoff', reason: 'invalid, MAX_TOKENS' });
+  it.each(['MAX_TOKENS', 'BLOCKED:SAFETY', 'RECITATION'])('marks a %s finish as faulty with the finish reason', async (finishReason) => {
+    const [r] = await run(scripted(result('', { finishReason })).client, [q('a', 'handoff')]);
+    expect(r).toMatchObject({ actual: 'faulty', reason: `invalid, ${finishReason}` });
+  });
+  it('marks a non-STOP finish as faulty even when the text parses', async () => {
+    const [r] = await run(scripted(result(say('half', true), { finishReason: 'MAX_TOKENS' })).client, [q('a', 'handoff')]);
+    expect(r).toMatchObject({ actual: 'faulty', reason: 'needs_human, MAX_TOKENS' });
   });
   it('flags keyword and identifier questions and never sends the numbers to the model', async () => {
     const { client, calls } = scripted(result(say('ok')));
@@ -149,6 +153,12 @@ describe('summarize', () => {
       row({ expected: 'handoff', actual: 'error' }),
     ], price);
     expect(s).toMatchObject({ total: 5, scored: 4, errors: 1, accuracy: 0.5, wrongAnswers: 1, wrongHandoffs: 1 });
+  });
+  it('leaves faulty rows out of scored and the correct count, even when a handoff was expected', () => {
+    const s = summarize([
+      row({ expected: 'handoff', actual: 'handoff' }), row({ expected: 'handoff', actual: 'faulty' }), row({ expected: 'answer', actual: 'faulty' }),
+    ], price);
+    expect(s).toMatchObject({ total: 3, scored: 1, errors: 0, faulty: 2, accuracy: 1, wrongAnswers: 0, wrongHandoffs: 0 });
   });
   it('counts an expected handoff that was answered as a wrong answer', () => {
     expect(summarize([row({ expected: 'handoff', actual: 'answer' })], price)).toMatchObject({ wrongAnswers: 1, wrongHandoffs: 0, accuracy: 0 });
@@ -180,16 +190,42 @@ describe('renderReport', () => {
     const [header, , lite, flash] = tableRows(md, 'Summary').map(cells);
     const value = (r: string[], name: string) => r[header!.indexOf(name)];
     expect(value(lite!, 'Handoff accuracy')).toBe('100.0% (1/1)');
-    expect(value(lite!, 'USD per 1,000 messages')).toBe('0.80');
+    expect(value(lite!, 'USD per 1,000 model calls')).toBe('0.80');
     expect(value(lite!, 'USD per 1M tokens (in / out)')).toBe('0.30 / 2.50');
     expect(value(flash!, 'Errors')).toBe('1');
     expect(value(flash!, 'Handoff accuracy')).toBe('n/a');
-    expect(value(flash!, 'USD per 1,000 messages')).toBe('n/a');
+    expect(value(flash!, 'USD per 1,000 model calls')).toBe('n/a');
+    expect(value(flash!, 'Faulty')).toBe('0');
+  });
+  it('counts faulty rows in their own column and explains them', () => {
+    const md = renderReport([{ model: 'gemini-3.5-flash-lite', rows: [
+      row({ expected: 'handoff', actual: 'handoff' }), row({ expected: 'handoff', actual: 'faulty', reason: 'invalid, MAX_TOKENS' }),
+    ] }], date);
+    const [header, , lite] = tableRows(md, 'Summary').map(cells);
+    const value = (name: string) => lite![header!.indexOf(name)];
+    expect(value('Faulty')).toBe('1');
+    expect(value('Scored')).toBe('1');
+    expect(value('Handoff accuracy')).toBe('100.0% (1/1)');
+    expect(md).toMatch(/Faulty[^\n]*not scored/i);
+  });
+  it('names a price change after the run date, with the figures from the price table', () => {
+    const md = renderReport([{ model: 'gemini-3.8-flash', rows: [row({})] }], date);
+    const later = MODELS.find((m) => m.model === 'gemini-3.8-flash')!.prices.at(-1)!;
+    expect(md).toContain(`From ${later.from}, \`gemini-3.8-flash\` costs ${later.input.toFixed(2)} / ${later.output.toFixed(2)} USD per 1M tokens`);
+    expect(md).toMatch(/2027-01-01[^\n]*double/);
+    // A run on or after the change has no future price to name.
+    expect(renderReport([{ model: 'gemini-3.8-flash', rows: [row({})] }], new Date('2027-01-02T00:00:00Z'))).not.toContain('From 2027-01-01');
+  });
+  it('says the cost leaves out conversation history and is per model call', () => {
+    const md = renderReport([{ model: 'gemini-3.5-flash-lite', rows: [row({})] }], date);
+    expect(md).toMatch(/history/i);
+    expect(md).toMatch(/live[^\n]*higher/i);
+    expect(md).toMatch(/per model call, not per customer message/i);
   });
   it('lists every row with its reason and an empty Verdict column', () => {
     const md = renderReport([{ model: 'gemini-3.5-flash-lite', rows: [
       row({ question: 'q-one', reply: 'r-one', latencyMs: 5 }),
-      row({ question: 'q-two', actual: 'handoff', reason: 'invalid, MAX_TOKENS', note: 'keyword' }),
+      row({ question: 'q-two', actual: 'faulty', reason: 'invalid, MAX_TOKENS', note: 'keyword' }),
       row({ question: 'q-three', actual: 'error', reason: 'LLM request failed (429)' }),
     ] }], date);
     const [header, , ...body] = tableRows(md, 'gemini-3.5-flash-lite').map(cells);
