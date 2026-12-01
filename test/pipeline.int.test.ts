@@ -189,4 +189,44 @@ d('pipeline against Postgres (mock Meta and Bitrix24)', () => {
       expect(bitrixCalls).toHaveLength(1);
     });
   });
+
+  describe('Day 3: return to the bot', () => {
+    const ago = (h: number) => `now() - interval '${h} hours'`;
+    async function humanConv(user: string, o: { customerH?: number; agentH?: number; handoffH?: number }) {
+      const c = await q.upsertConversation(pool, 'messenger', user, new Date());
+      await q.setState(pool, c.id, 'human', { handoff: true });
+      await pool.query(`UPDATE conversations SET last_customer_message_at = ${o.customerH === undefined ? 'NULL' : ago(o.customerH)},
+        last_agent_message_at = ${o.agentH === undefined ? 'NULL' : ago(o.agentH)}, handoff_at = ${o.handoffH === undefined ? 'NULL' : ago(o.handoffH)} WHERE id=$1`, [c.id]);
+      return c;
+    }
+    it('sweep closes human chats idle for the timeout and leaves recent ones', async () => {
+      await humanConv('OLD', { customerH: 13, agentH: 14, handoffH: 15 });
+      await humanConv('RECENT_CUSTOMER', { customerH: 1, agentH: 20, handoffH: 20 });
+      await humanConv('RECENT_AGENT', { customerH: 20, agentH: 2, handoffH: 20 });
+      const bot = await q.upsertConversation(pool, 'messenger', 'BOT', new Date(Date.now() - 50 * 3600_000));
+      expect(await q.closeIdleHumanConversations(pool, 12)).toBe(1);
+      expect(await state('OLD')).toBe('closed');
+      expect(await state('RECENT_CUSTOMER')).toBe('human');
+      expect(await state('RECENT_AGENT')).toBe('human');
+      expect((await q.getConversation(pool, bot.id)).state).toBe('bot');
+    });
+    it('sweep uses handoff_at when it is the only timestamp', async () => {
+      await humanConv('ONLY_HANDOFF', { handoffH: 13 });
+      expect(await q.closeIdleHumanConversations(pool, 12)).toBe(1);
+    });
+    it('closeByExternalChat closes a human chat and reports unknown chats', async () => {
+      await humanConv('U7', { customerH: 1 });
+      expect(await q.closeByExternalChat(pool, 'messenger:U7')).toBe(true);
+      expect(await state('U7')).toBe('closed');
+      expect(await q.closeByExternalChat(pool, 'messenger:NOPE')).toBe(false);
+      expect(await q.closeByExternalChat(pool, 'garbage')).toBe(false);
+    });
+    it('after closing, the next customer message starts in bot', async () => {
+      await humanConv('U1', { customerH: 13, agentH: 13, handoffH: 13 });
+      await q.closeIdleHumanConversations(pool, 12);
+      await receive('99112233');
+      expect(sent[0]).toContain('••••4821');
+      expect(await state()).toBe('bot');
+    });
+  });
 });

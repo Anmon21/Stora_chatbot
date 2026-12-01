@@ -6,7 +6,7 @@ import { verifyMetaSignature } from './meta/signature.js';
 import { parseWebhook, type InboundEvent } from './meta/webhook.js';
 import { processInbound, type PipelineDeps } from './core/pipeline.js';
 import { loadAuth, saveAuth } from './bitrix/auth.js';
-import { extractAgentMessages, parseBitrixBody, tokensMatch } from './bitrix/events.js';
+import { extractAgentMessages, extractFinishedChats, parseBitrixBody, tokensMatch } from './bitrix/events.js';
 import { handleAgentMessage } from './core/agent-reply.js';
 import * as q from './db/queries.js';
 
@@ -113,8 +113,13 @@ export function buildServer(deps: Deps): FastifyInstance {
           handleAgentMessage(deps, m).catch((e) => log.error({ err: (e as Error).message }, 'agent message handling failed'));
         }
       });
+    } else if (event === 'ONIMCONNECTORDIALOGFINISH') {
+      for (const chat of extractFinishedChats(body, cfg.BITRIX_CONNECTOR_ID)) {
+        const closed = await q.closeByExternalChat(pool, chat).catch((e) => { log.error({ err: (e as Error).message }, 'closing chat failed'); return false; });
+        log.info({ closed }, 'bitrix dialog finished');
+      }
     } else {
-      log.info({ event }, 'bitrix event ignored (Day 1)');
+      log.info({ event }, 'bitrix event ignored');
     }
     return reply.code(200).send('ok');
   });

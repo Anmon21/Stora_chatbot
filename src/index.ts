@@ -10,6 +10,7 @@ import { MockOrderService } from './orders/mock.js';
 import { withTimeoutAndRetry } from './orders/resilient.js';
 import { createRateLimiter } from './core/rate-limit.js';
 import { createKeyedQueue } from './core/keyed-queue.js';
+import { closeIdleHumanConversations } from './db/queries.js';
 import { recoverPending } from './core/pipeline.js';
 import { createLlmClient } from './llm/client.js';
 
@@ -33,3 +34,10 @@ const app = buildServer(deps);
 await app.listen({ port: cfg.PORT, host: '0.0.0.0' });
 const recovered = await recoverPending(deps, run);
 if (recovered) log.info({ recovered }, 'reprocessing unprocessed messages after startup');
+
+// Return to the bot: a human chat with no activity for RETURN_TO_BOT_HOURS is closed (the next message starts in `bot`).
+setInterval(() => {
+  closeIdleHumanConversations(pool, cfg.RETURN_TO_BOT_HOURS)
+    .then((n) => { if (n) log.info({ closed: n }, 'idle human chats returned to bot'); })
+    .catch((e) => log.error({ err: (e as Error).message }, 'idle sweep failed'));
+}, 10 * 60_000).unref();

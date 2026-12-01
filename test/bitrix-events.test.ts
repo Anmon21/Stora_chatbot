@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractAgentMessages, parseBitrixBody, tokensMatch } from '../src/bitrix/events.js';
+import { extractAgentMessages, parseBitrixBody, tokensMatch, extractFinishedChats } from '../src/bitrix/events.js';
 
 describe('bitrix events', () => {
   it('parses nested form bodies and extracts agent messages', () => {
@@ -17,4 +17,23 @@ describe('bitrix events', () => {
     expect(tokensMatch(undefined, 'abc')).toBe(false);
     expect(tokensMatch('abc', undefined)).toBe(false);
   });
+});
+
+describe('extractFinishedChats (OnImConnectorDialogFinish)', () => {
+  const ev = (over: Record<string, any> = {}) => ({
+    event: 'ONIMCONNECTORDIALOGFINISH',
+    data: { CONNECTOR: 'stora_chatbot', LINE: '5', DATA: [{
+      connector: { connector_id: 'stora_chatbot', line_id: 5, chat_id: 'instagram:1234567890', user_id: 0 },
+      session: { id: 3282, closed: 'Y', parent_id: 0, close_term: 10 },
+      chat: { id: 'instagram:1234567890' }, user: { id: 0 }, ...over,
+    }] },
+  });
+  it('returns the external chat id of a closed dialog', () => expect(extractFinishedChats(ev(), 'stora_chatbot')).toEqual(['instagram:1234567890']));
+  it('ignores another connector', () => expect(extractFinishedChats(ev({ connector: { connector_id: 'other', chat_id: 'x:1' } }), 'stora_chatbot')).toEqual([]));
+  it('ignores a session that is not closed yet', () => expect(extractFinishedChats(ev({ session: { closed: 'N', close_term: 10 } }), 'stora_chatbot')).toEqual([]));
+  it('accepts the form-encoded object shape (DATA keyed by index)', () => {
+    const b = ev(); (b.data as any).DATA = { 0: (b.data.DATA as any)[0] };
+    expect(extractFinishedChats(b, 'stora_chatbot')).toEqual(['instagram:1234567890']);
+  });
+  it('returns [] for malformed bodies', () => { expect(extractFinishedChats({}, 'c')).toEqual([]); expect(extractFinishedChats({ data: { DATA: 5 } }, 'c')).toEqual([]); });
 });
