@@ -8,10 +8,14 @@ import { MockOrderService } from '../src/orders/mock.js';
 import { OrderServiceDown, withTimeoutAndRetry } from '../src/orders/resilient.js';
 import { createRateLimiter } from '../src/core/rate-limit.js';
 import * as q from '../src/db/queries.js';
+import type { LlmClient } from '../src/llm/client.js';
 
 // Runs only with a throwaway database: TEST_DATABASE_URL=postgres://... npm test
 const url = process.env.TEST_DATABASE_URL;
 const d = url ? describe : describe.skip;
+const MONDAY_10_LOCAL = new Date('2026-12-07T02:00:00Z'); // Ulaanbaatar UTC+8
+const SUNDAY_10_LOCAL = new Date('2026-12-06T02:00:00Z');
+const llmReturning = (text: string | Error) => { const calls: number[] = []; const llm: LlmClient = { async complete() { calls.push(1); if (text instanceof Error) throw text; return { text, model: 'm1', latencyMs: 9, inputTokens: 1, outputTokens: 2 }; } }; return { llm, calls }; };
 
 d('pipeline against Postgres (mock Meta and Bitrix24)', () => {
   const pool = new pg.Pool({ connectionString: url });
@@ -28,7 +32,8 @@ d('pipeline against Postgres (mock Meta and Bitrix24)', () => {
     cfg: cfg(), pool, log: createLogger('silent'),
     sendMeta: (async (_p: string, _u: string, text: string) => { sent.push(text); return { messageId: `out${++n}` }; }) as any,
     bitrix: { sendMessage: async (p: any) => { bitrixCalls.push({ text: p.text, messageId: p.messageId }); return { SUCCESS: true, DATA: { RESULT: [{ SUCCESS: true, session: { ID: '1', CHAT_ID: '77' } }] } }; } } as any,
-    orders: new MockOrderService(), allow: () => true, ...over,
+    orders: new MockOrderService(), allow: () => true,
+    llm: null, faq: null, now: () => MONDAY_10_LOCAL, ...over,
   });
 
   async function receive(text: string | null, user = 'U1', override?: PipelineDeps): Promise<Inbound> {
@@ -124,5 +129,64 @@ d('pipeline against Postgres (mock Meta and Bitrix24)', () => {
     expect(sent).toHaveLength(1);
     const st = await pool.query(`SELECT external_message_id, status FROM messages WHERE direction='in' ORDER BY id`);
     expect(st.rows).toEqual([{ external_message_id: 'old', status: 'processed' }, { external_message_id: 'fresh', status: 'received' }]);
+  });
+
+  describe('Day 3: keyword, AI, working hours', () => {
+    const FAQ = 'Хураамж: 5%';
+    it('keyword hands off without calling the LLM', async () => {
+      const { llm, calls } = llmReturning('{"reply":"x","needs_human":false}');
+      await receive('Ажилтантай холбоорой', 'U1', mk({ llm, faq: FAQ }));
+      expect(calls).toHaveLength(0);
+      expect(sent).toEqual(['Таныг ажилтантай холбож байна. Түр хүлээнэ үү.']);
+      expect(await state()).toBe('human');
+      const r = await pool.query(`SELECT route FROM messages WHERE direction='in'`);
+      expect(r.rows[0].route).toBe('handoff');
+    });
+    it('keyword in Latin upper-case still hands off', async () => {
+      await receive('AJILTAN bn uu', 'U1', mk({ llm: llmReturning('x').llm, faq: FAQ }));
+      expect(await state()).toBe('human');
+    });
+    it('AI reply is sent, route ai, meta logged, state stays bot', async () => {
+      const { llm } = llmReturning('{"reply":"Хураамж 5%","needs_human":false}');
+      await receive('Хураамж хэд вэ?', 'U1', mk({ llm, faq: FAQ }));
+      expect(sent).toEqual(['Хураамж 5%']);
+      expect(await state()).toBe('bot');
+      const r = await pool.query(`SELECT route, meta_json FROM messages WHERE direction='out'`);
+      expect(r.rows[0].route).toBe('ai');
+      expect(r.rows[0].meta_json).toMatchObject({ model: 'm1', latencyMs: 9, inputTokens: 1, outputTokens: 2 });
+    });
+    it('the current message is not duplicated in the LLM context', async () => {
+      const seen: string[][] = [];
+      const llm: LlmClient = { async complete(_s, m) { seen.push(m.map((x) => x.content)); return { text: '{"reply":"ok","needs_human":false}', model: 'm', latencyMs: 1 }; } };
+      await receive('Хураамж хэд вэ?', 'U1', mk({ llm, faq: FAQ }));
+      expect(seen[0]).toEqual(['Хураамж хэд вэ?']);
+    });
+    it.each([
+      ['needs_human', '{"reply":"x","needs_human":true}'],
+      ['invalid JSON', 'oops'],
+      ['client error', new Error('timeout')],
+    ])('AI %s → handoff', async (_n, out) => {
+      await receive('Хураамж хэд вэ?', 'U1', mk({ llm: llmReturning(out as any).llm, faq: FAQ }));
+      expect(sent).toEqual(['Таныг ажилтантай холбож байна. Түр хүлээнэ үү.']);
+      expect(await state()).toBe('human');
+    });
+    it('no llm or no faq → handoff without calling anything', async () => {
+      const { llm, calls } = llmReturning('{"reply":"x","needs_human":false}');
+      await receive('Хураамж хэд вэ?', 'U1', mk({ llm, faq: null }));
+      expect(calls).toHaveLength(0);
+      expect(await state()).toBe('human');
+    });
+    it('order lookup still wins over the AI', async () => {
+      const { llm, calls } = llmReturning('{"reply":"x","needs_human":false}');
+      await receive('99112233', 'U1', mk({ llm, faq: FAQ }));
+      expect(calls).toHaveLength(0);
+      expect(sent[0]).toContain('••••4821');
+    });
+    it('outside working hours the customer gets the closed-hours notice and the handoff still happens', async () => {
+      await receive('Ажилтантай холбоорой', 'U1', mk({ now: () => SUNDAY_10_LOCAL }));
+      expect(sent[0]).toContain('09:00');
+      expect(await state()).toBe('human');
+      expect(bitrixCalls).toHaveLength(1);
+    });
   });
 });

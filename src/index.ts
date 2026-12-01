@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { loadConfig } from './config.js';
 import { createLogger } from './logger.js';
 import { createPool } from './db/index.js';
@@ -10,6 +11,7 @@ import { withTimeoutAndRetry } from './orders/resilient.js';
 import { createRateLimiter } from './core/rate-limit.js';
 import { createKeyedQueue } from './core/keyed-queue.js';
 import { recoverPending } from './core/pipeline.js';
+import { createLlmClient } from './llm/client.js';
 
 const cfg = loadConfig();
 const log = createLogger(cfg.LOG_LEVEL);
@@ -21,7 +23,12 @@ const bitrix = createBitrixClient(cfg, pool, log);
 log.warn('Using MockOrderService (fictional data): Order API contract not provided');
 const orders = withTimeoutAndRetry(new MockOrderService());
 const run = createKeyedQueue();
-const deps = { cfg, pool, log, sendMeta: createMetaSender(cfg), bitrix, orders, allow: createRateLimiter(10, 60_000), run };
+const llm = createLlmClient(cfg);
+// content/faq.md is TODO(team). Without it (or without LLM settings) every non-lookup question goes to a human.
+const faq = await readFile(cfg.FAQ_PATH, 'utf8').then((t) => t.trim() || null).catch(() => null);
+if (!llm) log.warn('AI step disabled: set LLM_PROVIDER, LLM_MODEL and the provider API key to enable it');
+if (!faq) log.warn({ path: cfg.FAQ_PATH }, 'FAQ missing or empty: every non-lookup question will be handed to a human');
+const deps = { cfg, pool, log, sendMeta: createMetaSender(cfg), bitrix, orders, allow: createRateLimiter(10, 60_000), llm, faq, run };
 const app = buildServer(deps);
 await app.listen({ port: cfg.PORT, host: '0.0.0.0' });
 const recovered = await recoverPending(deps, run);

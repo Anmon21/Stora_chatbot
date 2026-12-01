@@ -95,3 +95,7 @@ export async function pendingInbound(pool: Pool, olderThanSeconds = 60): Promise
 export async function setMessageRoute(pool: Pool, id: string, route: string) {
   await pool.query('UPDATE messages SET route=$2 WHERE id=$1', [id, route]);
 }
+
+export async function setMessageMeta(pool: Pool, id: string, meta: Record<string, unknown>) {
+  await pool.query(`UPDATE messages SET meta_json = meta_json || $2::jsonb WHERE id=$1`, [id, meta]);
+}
