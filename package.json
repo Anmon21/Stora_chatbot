@@ -12,6 +12,7 @@
     "start": "node dist/src/index.js",
     "migrate": "tsx --env-file=.env src/db/migrate.ts",
     "bitrix:setup": "tsx --env-file=.env scripts/bitrix-setup.ts",
+    "eval": "tsx --env-file=.env scripts/eval-llm.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

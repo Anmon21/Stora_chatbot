@@ -1,0 +1,76 @@
+/**
+ * Compares the two Gemini models in MODELS on real past questions and writes a Markdown report.
+ *   npm run eval [-- --questions eval/questions.jsonl --faq content/faq.md --out report.md --delay-ms 6000]
+ * Questions: one {"question": "...", "expected": "answer" | "handoff"} per line (see eval/questions.example.jsonl).
+ * Reads only GEMINI_API_KEY, FAQ_PATH and ORDER_NUMBER_REGEX, so the rest of the bot need not be configured.
+ */
+import { constants } from 'node:fs';
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { parseArgs } from 'node:util';
+import { createLlmClient } from '../src/llm/client.js';
+import { MODELS, parseQuestions, renderReport, runModel, summarize, priceFor, withRetry, type Row } from './eval-lib.js';
+
+const read = (path: string, what: string) => readFile(path, 'utf8').catch((e: NodeJS.ErrnoException) => {
+  throw new Error(`cannot read the ${what} file ${path} (${e.code})`);
+});
+
+async function main() {
+  const date = new Date();
+  const { values } = parseArgs({
+    options: {
+      questions: { type: 'string', default: 'eval/questions.jsonl' },
+      faq: { type: 'string', default: process.env.FAQ_PATH || 'content/faq.md' },
+      out: { type: 'string', default: `eval/report-${date.toISOString().slice(0, 10)}.md` },
+      'delay-ms': { type: 'string', default: '6000' },
+    },
+  });
+  if (!/^\d+$/.test(values['delay-ms'])) throw new Error('--delay-ms must be a whole number of milliseconds');
+  const delayMs = Number(values['delay-ms']);
+
+  const key = process.env.GEMINI_API_KEY?.trim();
+  if (!key) throw new Error('GEMINI_API_KEY is not set');
+  // fetch quotes an invalid header value in its error message, which would put the key in the report.
+  if (!/^[\x21-\x7e]+$/.test(key)) throw new Error('GEMINI_API_KEY contains spaces, line breaks or non-ASCII characters');
+
+  let orderRegex: RegExp | undefined;
+  try {
+    if (process.env.ORDER_NUMBER_REGEX) orderRegex = new RegExp(process.env.ORDER_NUMBER_REGEX);
+  } catch {
+    throw new Error('ORDER_NUMBER_REGEX is not a valid regex');
+  }
+
+  const faq = (await read(values.faq, 'FAQ')).trim();
+  if (!faq) throw new Error(`the FAQ file ${values.faq} is empty`);
+  const text = await read(values.questions, 'questions');
+  let questions;
+  try { questions = parseQuestions(text); } catch (e) { throw new Error(`${values.questions}: ${(e as Error).message}`); }
+  if (!questions.length) throw new Error(`no questions in ${values.questions}`);
+
+  // Fail before spending the quota, not after, if the report cannot be written.
+  await mkdir(dirname(values.out), { recursive: true });
+  await access(dirname(values.out), constants.W_OK);
+
+  const results: { model: string; rows: Row[] }[] = [];
+  for (const { model, thinkingLevel } of MODELS) {
+    console.log(`${model}: asking ${questions.length} questions, ${delayMs} ms apart...`);
+    const client = createLlmClient({
+      GEMINI_API_KEY: key, LLM_MODEL: model, LLM_THINKING_LEVEL: thinkingLevel, LLM_TIMEOUT_MS: 30_000, LLM_MAX_TOKENS: 1024,
+    })!;
+    const retrying = withRetry(client, async (ms) => {
+      console.log(`${model}: rate limited or overloaded, retrying in ${ms / 1000} s`);
+      await sleep(ms);
+    });
+    const rows = await runModel(retrying, faq, questions, { delayMs, sleep: (ms) => sleep(ms), orderRegex });
+    console.log(`${model}: done, ${summarize(rows, priceFor(model, date)).errors} errors`);
+    results.push({ model, rows });
+  }
+  await writeFile(values.out, renderReport(results, date));
+  console.log(`report written to ${values.out}`);
+}
+
+main().catch((e) => {
+  console.error(`eval failed: ${(e as Error).message}`);
+  process.exitCode = 1;
+});

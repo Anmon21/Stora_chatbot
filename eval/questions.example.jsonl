@@ -1,0 +1,5 @@
+{"question": "Fictional example: What time does the Moon Base pickup point open?", "expected": "answer"}
+{"question": "Fictional example: Сарны салбар амралтын өдөр ажилладаг уу?", "expected": "answer"}
+{"question": "Fictional example: My purple teapot arrived broken and I want my money back.", "expected": "handoff"}
+{"question": "Fictional example: I want to talk to an operator.", "expected": "handoff"}
+{"question": "Fictional example: Why is my parcel late? My phone is 99000000.", "expected": "handoff"}
