@@ -3,9 +3,10 @@
  *   npm run eval [-- --questions eval/questions.jsonl --faq content/faq.md --out report.md --delay-ms 6000]
  * Questions: one {"question": "...", "expected": "answer" | "handoff"} per line (see eval/questions.example.jsonl).
  * Reads only GEMINI_API_KEY, FAQ_PATH and ORDER_NUMBER_REGEX, so the rest of the bot need not be configured.
+ * An existing report is never overwritten: it may hold a person's verdicts.
  */
 import { constants } from 'node:fs';
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
@@ -15,6 +16,8 @@ import { MODELS, parseQuestions, renderReport, runModel, summarize, priceFor, wi
 const read = (path: string, what: string) => readFile(path, 'utf8').catch((e: NodeJS.ErrnoException) => {
   throw new Error(`cannot read the ${what} file ${path} (${e.code})`);
 });
+
+const reportExists = (path: string) => new Error(`the report ${path} already exists and will not be overwritten: pass --out with another path`);
 
 async function main() {
   const date = new Date();
@@ -49,6 +52,7 @@ async function main() {
   if (!questions.length) throw new Error(`no questions in ${values.questions}`);
 
   // Fail before spending the quota, not after, if the report cannot be written.
+  if (await lstat(values.out).then(() => true, (e: NodeJS.ErrnoException) => e.code !== 'ENOENT')) throw reportExists(values.out);
   await mkdir(dirname(values.out), { recursive: true });
   await access(dirname(values.out), constants.W_OK);
 
@@ -66,7 +70,10 @@ async function main() {
     console.log(`${model}: done, ${summarize(rows, priceFor(model, date)).errors} errors`);
     results.push({ model, rows });
   }
-  await writeFile(values.out, renderReport(results, date));
+  // 'wx' fails instead of overwriting a file that appeared during the run.
+  await writeFile(values.out, renderReport(results, date), { flag: 'wx' }).catch((e: NodeJS.ErrnoException) => {
+    throw e.code === 'EEXIST' ? reportExists(values.out) : e;
+  });
   console.log(`report written to ${values.out}`);
 }
 

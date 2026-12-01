@@ -50,3 +50,17 @@ describe('loadConfig RETENTION_DAYS', () => {
   it('accepts a positive whole number', () => expect(loadConfig({ ...base, RETENTION_DAYS: '30' }).RETENTION_DAYS).toBe(30));
   it.each(['0', '-1', '1.5', ' ', 'ninety'])('rejects "%s"', (v) => expect(() => loadConfig({ ...base, RETENTION_DAYS: v })).toThrow(/RETENTION_DAYS/));
 });
+
+describe('loadConfig GEMINI_API_KEY', () => {
+  const load = (v: string) => loadConfig({ ...base, GEMINI_API_KEY: v });
+  const message = (v: string) => { try { load(v); } catch (e) { return (e as Error).message; } return 'loaded'; };
+
+  it('is optional', () => expect(loadConfig(base).GEMINI_API_KEY).toBeUndefined());
+  it.each(['', '   ', '\n'])('treats a blank value %j as unset', (v) => expect(load(v).GEMINI_API_KEY).toBeUndefined());
+  it('trims surrounding whitespace and line breaks', () => expect(load('  fake-key-123\r\n').GEMINI_API_KEY).toBe('fake-key-123'));
+  it.each(['fake key', 'fake\nkey', 'fake\tkey', 'fake\u0000key', 'fake\u007fkey', '\u0001fakekey'])('rejects %j, naming the variable and never the value', (v) => {
+    const m = message(v);
+    expect(m).toMatch(/GEMINI_API_KEY/);
+    expect(m).not.toMatch(/fake/);
+  });
+});

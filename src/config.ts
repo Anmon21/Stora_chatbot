@@ -33,7 +33,9 @@ const schema = z.object({
   RETURN_TO_BOT_HOURS: z.coerce.number().positive().default(12),
 
   // TODO(team): Gemini models to compare. Unset GEMINI_API_KEY or LLM_MODEL = no AI step (every non-lookup question goes to a human).
-  GEMINI_API_KEY: z.string().optional(),
+  // fetch quotes an invalid header value in its error, which would store the key in message meta. Never echo the value.
+  GEMINI_API_KEY: z.string().transform((v) => v.trim() || undefined)
+    .refine((v) => !v || !/[\s\p{Cc}]/u.test(v), 'must not contain spaces, line breaks or control characters').optional(),
   LLM_MODEL: z.string().optional(),
   LLM_THINKING_LEVEL: z.preprocess((v) => (v === '' ? undefined : v), z.enum(['minimal', 'low', 'medium', 'high']).default('minimal')),
   LLM_TIMEOUT_MS: z.coerce.number().int().positive().default(15000),

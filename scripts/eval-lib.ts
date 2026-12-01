@@ -161,7 +161,8 @@ Thinking tokens are billed as output.
 - Handoff accuracy only measures whether the model answered or handed off as expected. It says nothing about whether
   an answer is correct: a person judges that in the empty Verdict column.
 - Wrong answers: a handoff was expected but the model answered. Wrong handoffs: the reverse.
-- Errors (the call failed) are not scored. If there are any, run again, with a larger \`--delay-ms\` for 429.
+- Errors (the call failed) are not scored. If there are any, run again with another \`--out\` (for 429, also a larger
+  \`--delay-ms\`).
 - Check Reason: \`invalid\` or a finish reason such as \`MAX_TOKENS\` is scored as a handoff but points to a fault.
 - Note \`keyword\` or \`lookup\`: the live bot handles this message before the model. The model was still asked.
 

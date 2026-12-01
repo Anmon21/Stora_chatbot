@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve as absolute } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MODELS, parseQuestions, priceFor, renderReport, runModel, summarize, withRetry, type Question, type Row } from '../scripts/eval-lib.js';
 import { LlmHttpError, type LlmClient, type LlmMessage, type LlmResult } from '../src/llm/client.js';
@@ -217,7 +217,17 @@ describe('renderReport', () => {
   });
 });
 
-// Every case stops before the first model call: nothing here touches the network or a .env file.
+/** Preloaded into the command: replaces fetch, so no case can reach the network. STUB_CREATE: a file that appears mid-run. */
+const FETCH_STUB = `
+import { writeFileSync } from 'node:fs';
+globalThis.fetch = async () => {
+  console.error('model called');
+  if (process.env.STUB_CREATE) writeFileSync(process.env.STUB_CREATE, 'written by someone else');
+  const text = JSON.stringify({ reply: 'stub reply', needs_human: false });
+  return new Response(JSON.stringify({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text }] } }] }));
+};`;
+
+// The model is a stub and no .env file is read.
 describe('eval-llm command', () => {
   let dir: string;
   let faq: string;
@@ -227,22 +237,27 @@ describe('eval-llm command', () => {
     await writeFile(faq, 'Fictional FAQ.');
     await writeFile(join(dir, 'empty.jsonl'), '\n');
     await writeFile(join(dir, 'bad.jsonl'), '{nope\n');
+    await writeFile(join(dir, 'one.jsonl'), '{"question":"Fictional example: hello?","expected":"answer"}\n');
+    await writeFile(join(dir, 'fetch-stub.mjs'), FETCH_STUB);
   });
   afterAll(() => rm(dir, { recursive: true, force: true }));
 
-  const cli = (args: string[], env: Record<string, string> = {}) => new Promise<{ code: number; output: string }>((resolve) => {
-    execFile(process.execPath, ['--import', 'tsx', 'scripts/eval-llm.ts', '--out', join(dir, 'report.md'), ...args],
-      { env: { PATH: process.env.PATH, ...env }, timeout: 20_000 },
+  const cli = (args: string[], env: Record<string, string> = {}, cwd = process.cwd()) => new Promise<{ code: number; output: string }>((resolve) => {
+    execFile(process.execPath,
+      ['--import', import.meta.resolve('tsx'), '--import', join(dir, 'fetch-stub.mjs'), absolute('scripts/eval-llm.ts'), ...args],
+      { cwd, env: { PATH: process.env.PATH, ...env }, timeout: 20_000 },
       (error, stdout, stderr) => resolve({ code: error ? Number(error.code) : 0, output: stdout + stderr }));
   });
   const key = { GEMINI_API_KEY: 'fake-key-123' };
   const fails = async (args: string[], env: Record<string, string>, message: RegExp) => {
-    const r = await cli(args, env);
+    const r = await cli(['--out', join(dir, 'report.md'), ...args], env);
     expect(r.code).toBe(1);
     expect(r.output).toMatch(message);
     expect(r.output).not.toContain('fake-key');
+    expect(r.output).not.toContain('model called');
     expect(existsSync(join(dir, 'report.md'))).toBe(false);
   };
+  const valid = () => ['--faq', faq, '--questions', join(dir, 'one.jsonl'), '--delay-ms', '0'];
 
   it('names a missing key', () => fails(['--faq', faq], {}, /GEMINI_API_KEY is not set/));
   it('rejects a malformed key without printing it', () => fails(['--faq', faq], { GEMINI_API_KEY: 'fake-key\n123' }, /GEMINI_API_KEY contains/));
@@ -252,4 +267,49 @@ describe('eval-llm command', () => {
   it('names the file and line of a bad question', () => fails(['--faq', faq, '--questions', join(dir, 'bad.jsonl')], key, /bad\.jsonl.*line 1/));
   it('rejects a bad --delay-ms', () => fails(['--faq', faq, '--delay-ms', 'soon'], key, /--delay-ms/));
   it('rejects an invalid ORDER_NUMBER_REGEX', () => fails(['--faq', faq], { ...key, ORDER_NUMBER_REGEX: '(' }, /ORDER_NUMBER_REGEX/));
+
+  it('writes a new report, then refuses to overwrite it before any model call', async () => {
+    const out = join(dir, 'new', 'report.md');
+    const first = await cli([...valid(), '--out', out], key);
+    expect(first).toMatchObject({ code: 0 });
+    expect(await readFile(out, 'utf8')).toContain('stub reply');
+
+    await writeFile(out, 'graded verdicts');
+    const again = await cli([...valid(), '--out', out], key);
+    expect(again.code).toBe(1);
+    expect(again.output).toContain(out);
+    expect(again.output).toMatch(/already exists.*--out/);
+    expect(again.output).not.toContain('model called');
+    expect(await readFile(out, 'utf8')).toBe('graded verdicts');
+  });
+  it('refuses to overwrite the default report on a same-day rerun', async () => {
+    const cwd = join(dir, 'default');
+    await mkdir(join(cwd, 'eval'), { recursive: true });
+    // Tomorrow too, in case the UTC day changes while the command starts.
+    const names = [0, 86_400_000].map((ms) => `eval/report-${new Date(Date.now() + ms).toISOString().slice(0, 10)}.md`);
+    for (const name of names) await writeFile(join(cwd, name), 'graded verdicts');
+    const r = await cli(valid(), key, cwd);
+    expect(r.code).toBe(1);
+    expect(r.output).toMatch(/eval\/report-\d{4}-\d{2}-\d{2}\.md already exists.*--out/);
+    expect(r.output).not.toContain('model called');
+    for (const name of names) expect(await readFile(join(cwd, name), 'utf8')).toBe('graded verdicts');
+  });
+  it('does not overwrite a report that appears while the models are being asked', async () => {
+    const out = join(dir, 'race.md');
+    const r = await cli([...valid(), '--out', out], { ...key, STUB_CREATE: out });
+    expect(r.code).toBe(1);
+    expect(r.output).toContain(out);
+    expect(await readFile(out, 'utf8')).toBe('written by someone else');
+  });
+});
+
+describe('.gitignore', () => {
+  const ignored = (path: string) => new Promise<boolean>((resolve, reject) => {
+    execFile('git', ['check-ignore', '--no-index', '-q', path], (error) => {
+      if (error && error.code !== 1) reject(error);
+      else resolve(!error);
+    });
+  });
+  it.each(['eval/questions.jsonl', 'eval/report-2026-12-01.md'])('keeps %s out of git', async (path) => expect(await ignored(path)).toBe(true));
+  it('tracks the example questions', async () => expect(await ignored('eval/questions.example.jsonl')).toBe(false));
 });
