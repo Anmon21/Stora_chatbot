@@ -28,7 +28,9 @@ export const buildSystemPrompt = (faq: string): string => PROMPT.replace('{{FAQ}
 
 /** Phone/order numbers must never reach the LLM (spec 11): masks them, and any other run of 6+ digits, in text and history. */
 export function redactForLlm(text: string, orderRegex?: RegExp): string {
-  let t = text;
+  // NFKC folds full-width digits to ASCII so they cannot slip past the digit patterns.
+  let t = text.normalize('NFKC');
   if (orderRegex) t = t.replace(new RegExp(orderRegex.source, orderRegex.flags.includes('g') ? orderRegex.flags : orderRegex.flags + 'g'), '[дугаар]');
-  return t.replace(/(?:\+?976[\s-]?)?\d{4}[\s-]?\d{4}/g, '[дугаар]').replace(/\d{6,}/g, '[дугаар]');
+  // Any run of 6+ digits, even when split by spaces, dots, dashes or brackets ("99 11 22 33", "9911.2233", "+976 9911-2233").
+  return t.replace(/\+?\d(?:[\s.\-()]*\d){5,}/g, '[дугаар]');
 }

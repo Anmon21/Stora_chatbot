@@ -78,6 +78,19 @@ d('agent replies (mock Meta and Bitrix24)', () => {
     expect(notices[0]).toMatch(/^\[SYSTEM\]/);
     expect(delivered).toHaveLength(0);
   });
+  it('an agent reply reopens a chat the idle sweep already closed', async () => {
+    const c = await conversationWithCustomerAt(1 * H);
+    await q.setState(pool, c.id, 'closed');
+    await handleAgentMessage(deps(), agentMsg(7));
+    expect((await q.getConversation(pool, c.id)).state).toBe('human');
+  });
+  it('a failed delivery does not change the chat state', async () => {
+    const c = await conversationWithCustomerAt(1 * H);
+    await q.setState(pool, c.id, 'closed');
+    failSend = true;
+    await handleAgentMessage(deps(), agentMsg(8));
+    expect((await q.getConversation(pool, c.id)).state).toBe('closed');
+  });
   it('a duplicate event is ignored', async () => {
     await conversationWithCustomerAt(1 * H);
     await handleAgentMessage(deps(), agentMsg(6));

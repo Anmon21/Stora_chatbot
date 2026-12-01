@@ -229,4 +229,27 @@ d('pipeline against Postgres (mock Meta and Bitrix24)', () => {
       expect(await state()).toBe('bot');
     });
   });
+
+  describe('Day 3 review fixes: partial failures', () => {
+    it('AI reply fails to send → customer is handed off with history, AI meta recorded', async () => {
+      let calls = 0;
+      const flaky = (async (_p: string, _u: string, text: string) => { if (++calls === 1) throw new Error('meta 503'); sent.push(text); return { messageId: `o${++n}` }; }) as any;
+      const { llm } = llmReturning('{"reply":"Хураамж 5%","needs_human":false}');
+      await receive('Хураамж хэд вэ?', 'U1', mk({ llm, faq: 'f', sendMeta: flaky }));
+      expect(await state()).toBe('human');
+      expect(sent).toEqual(['Таныг ажилтантай холбож байна. Түр хүлээнэ үү.']);
+      expect(bitrixCalls).toHaveLength(1);
+      const r = await pool.query(`SELECT status, route, meta_json FROM messages WHERE direction='in'`);
+      expect(r.rows[0]).toMatchObject({ status: 'processed', route: 'handoff' });
+      expect(r.rows[0].meta_json).toMatchObject({ ai_handoff: 'send_failed', model: 'm1' });
+    });
+    it('Bitrix24 failure during handoff → chat stays in bot, customer told nothing false, message failed', async () => {
+      const down = mk({ bitrix: { sendMessage: async () => { throw new Error('bitrix down'); } } as any });
+      await receive('Ажилтантай холбоорой', 'U1', down);
+      expect(await state()).toBe('bot');
+      expect(sent).toHaveLength(0);
+      const r = await pool.query(`SELECT status FROM messages WHERE direction='in'`);
+      expect(r.rows[0].status).toBe('failed');
+    });
+  });
 });

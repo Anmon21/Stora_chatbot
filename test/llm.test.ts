@@ -33,6 +33,10 @@ describe('prompt', () => {
     expect(p).toContain('<faq>\nFAQ TEXT\n</faq>');
     expect(p).not.toContain('{{FAQ}}');
   });
+  it.each(['утас 99 11 22 33', '9911 22 33', '99-11-22-33', '9911.2233', '９９１１２２３３', '+976 99 11 22 33'])('masks the oddly formatted phone %s', (t) => {
+    expect(redactForLlm(t)).not.toMatch(/[\d０-９]/);
+  });
+  it('keeps ordinary short numbers such as quantities', () => expect(redactForLlm('2 ширхэг 15 мянга')).toBe('2 ширхэг 15 мянга'));
   it('masks phone numbers, order numbers and other long digit runs', () => {
     const out = redactForLlm('утас 99112233, захиалга SM-20264821, карт 1234567890', /SM-\d{8}/);
     expect(out).not.toMatch(/99112233|20264821|1234567890/);

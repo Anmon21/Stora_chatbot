@@ -47,8 +47,9 @@ export async function setBitrixChatId(pool: Pool, conversationId: string, chatId
   await pool.query('UPDATE conversations SET bitrix_chat_id=$2, updated_at=now() WHERE id=$1', [conversationId, chatId]);
 }
 
+/** Records a delivered agent reply. An agent who is answering means the chat is `human`, even if the idle sweep closed it first. */
 export async function touchAgentMessage(pool: Pool, conversationId: string) {
-  await pool.query('UPDATE conversations SET last_agent_message_at=now(), updated_at=now() WHERE id=$1', [conversationId]);
+  await pool.query("UPDATE conversations SET last_agent_message_at=now(), state='human', updated_at=now() WHERE id=$1", [conversationId]);
 }
 
 export async function getConversation(pool: Pool, id: string): Promise<Conversation> {

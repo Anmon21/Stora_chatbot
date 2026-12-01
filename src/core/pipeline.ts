@@ -52,13 +52,16 @@ async function toBitrix(d: PipelineDeps, i: Inbound, messageId: string, text: st
   if (r.session?.CHAT_ID) await q.setBitrixChatId(d.pool, i.conversationId, r.session.CHAT_ID);
 }
 
-/** state = human, tell the customer, and send the conversation so far to Bitrix24 as the first message. */
+/**
+ * Sends the conversation so far to Bitrix24 first, and only then sets state = human and tells the customer.
+ * If Bitrix24 fails the error propagates: the chat stays in `bot` and the customer is not told an agent is coming.
+ */
 export async function handoff(d: PipelineDeps, i: Inbound, opts: { announce?: boolean } = {}) {
-  await q.setState(d.pool, i.conversationId, 'human', { handoff: true });
-  if (opts.announce !== false) await say(d, i, handoffNotice(d.cfg, (d.now ?? (() => new Date()))()), 'handoff').catch((e) => d.log.error({ err: (e as Error).message }, 'handoff notice failed'));
   const history = await q.recentMessages(d.pool, i.conversationId, 30);
   const lines = history.map((m) => `${m.sender === 'customer' ? 'Харилцагч' : m.sender === 'agent' ? 'Ажилтан' : 'Bot'}: ${m.text}`);
   await toBitrix(d, i, `handoff:${i.conversationId}:${Date.now()}`, ['[Bot-той харилцсан түүх]', ...lines].join('\n'));
+  await q.setState(d.pool, i.conversationId, 'human', { handoff: true });
+  if (opts.announce !== false) await say(d, i, handoffNotice(d.cfg, (d.now ?? (() => new Date()))()), 'handoff').catch((e) => d.log.error({ err: (e as Error).message }, 'handoff notice failed'));
 }
 
 async function lookup(d: PipelineDeps, i: Inbound, text: string): Promise<boolean> {
@@ -101,11 +104,18 @@ async function answer(d: PipelineDeps, i: Inbound, text: string): Promise<'order
     const history = (await q.recentMessages(d.pool, i.conversationId, 7)).slice(0, -1);
     const out = await askAi(d.llm, d.faq, history, text, orderPattern(d.cfg));
     if (out.kind === 'reply') {
-      await say(d, i, out.reply, 'ai', out.meta);
-      return 'ai';
+      try {
+        await say(d, i, out.reply, 'ai', out.meta);
+        return 'ai';
+      } catch (e) {
+        // The model answered but Meta rejected the send: hand off rather than leave the customer with nothing.
+        d.log.error({ err: (e as Error).message }, 'AI reply failed to send; handing off');
+        await q.setMessageMeta(d.pool, i.messageId, { ai_handoff: 'send_failed', ...out.meta });
+      }
+    } else {
+      d.log.info({ reason: out.reason }, 'AI handed off');
+      await q.setMessageMeta(d.pool, i.messageId, { ai_handoff: out.reason, ...out.meta });
     }
-    d.log.info({ reason: out.reason }, 'AI handed off');
-    await q.setMessageMeta(d.pool, i.messageId, { ai_handoff: out.reason, ...out.meta });
   }
   await handoff(d, i);
   return 'handoff';
