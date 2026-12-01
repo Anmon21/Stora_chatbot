@@ -2,8 +2,10 @@ services:
   app:
     build: .
     # A small init process runs as PID 1 and passes SIGTERM on to node, which then finishes the messages in progress
-    # (up to 8 s, under Docker's 10 s) before exiting.
+    # (up to 8 s) before exiting. Docker kills the app after stop_grace_period; it is set because the engine default
+    # is not always 10 s (Docker Desktop 29.7 killed after 3 s).
     init: true
+    stop_grace_period: 10s
     env_file: .env
     environment:
       DATABASE_URL: postgres://stora:${POSTGRES_PASSWORD:-stora}@db:5432/stora
