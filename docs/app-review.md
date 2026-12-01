@@ -51,12 +51,16 @@ order data, and no promotional messages).
 
 > Stora.mn is a cross-border shopping and parcel service in Mongolia. Customers send messages to our
 > Facebook Page. Our app uses pages_messaging to receive those messages and to reply in the same
-> conversation. If a message contains a phone number or order number, the app replies with the parcel
-> status and estimated delivery date only, with the order number masked. It answers other common
-> questions from our company FAQ using an AI model (Google Gemini). When a customer asks for a person,
-> reports a problem, or the question cannot be answered from the FAQ, the app passes the conversation
-> to our support staff in Bitrix24 and sends their replies back to the customer. The app writes only
-> to people who have messaged our Page, and we do not use it for promotional messages.
+> conversation. If a message contains a phone number, the app replies with the parcel status and
+> estimated delivery date only, with the order number masked. It answers other common questions from
+> our company FAQ using an AI model (Google Gemini). When a customer asks for a person, reports a
+> problem, or the question cannot be answered from the FAQ, the app passes the conversation to our
+> support staff in Bitrix24 and sends their replies back to the customer. The app writes only to
+> people who have messaged our Page, and we do not use it for promotional messages.
+
+TODO(team): lookup by order number is left out on purpose, because it does not work while
+`ORDER_NUMBER_REGEX` is empty. Add it to the text above only after the format is configured and an
+order-number lookup has been tested on the deployed server.
 
 ### `pages_manage_metadata`
 
@@ -183,7 +187,8 @@ From `[S10]` unless marked otherwise. The owner records it.
 
 - [ ] Every requested permission and feature is shown.
 - [ ] 1080p or higher; monitor width 1440 or less.
-- [ ] English interface where possible, captions, no audio. Caption the Mongolian messages in English.
+- [ ] English interface where possible, captions, no audio.
+- [ ] Caption the Mongolian messages in English (suggested).
 - [ ] Full login flow starting logged out, then the permission grant, then the use. How a server-only
       app with no login screen shows this is **not covered by any page read** (TODO(team)).
 - [ ] `pages_messaging`: a message sent by the app, shown arriving in the Messenger inbox. Sending it
@@ -191,11 +196,12 @@ From `[S10]` unless marked otherwise. The owner records it.
 - [ ] `pages_manage_metadata`: the webhook subscription call, then a customer message arriving
       (suggested; use a placeholder or blur the token).
 - [ ] `pages_show_list`: the Page appearing during the permission grant (suggested).
-- [ ] Human Agent: say that the business replies outside 24 hours `[S3]`, and show a staff reply in
-      Bitrix24 reaching the customer more than 24 hours after their last message (send that message
-      the day before recording).
-- [ ] Steps 1 to 5 of section 3, with fictional data only.
-- [ ] No token, app secret, real customer name, phone number or live Bitrix24 chat visible.
+- [ ] Human Agent: explain that the business replies outside 24 hours `[S3]`.
+- [ ] Human Agent: show a staff reply in Bitrix24 reaching the customer more than 24 hours after their
+      last message; send that message the day before recording (suggested).
+- [ ] Steps 1 to 5 of section 3, with fictional data only (suggested).
+- [ ] No token, app secret, real customer name, phone number or live Bitrix24 chat visible
+      (suggested).
 
 ## 5. Privacy policy, data deletion and app settings
 
