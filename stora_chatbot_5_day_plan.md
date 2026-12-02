@@ -579,6 +579,8 @@ Requested to close the gaps from the first (haiku) pass. Three opus agents ran i
 - Meta requirements in `docs/app-review.md` are model summaries of the docs; some pages conflict or were not read (listed there).
 - Reply time against Meta's 30 seconds never measured; timeouts on a handoff path can add up to 40-50 s.
 
+**Follow-up (2026-12-02), review-gap fixes.** Implemented and unit-tested against fakes and a throwaway Postgres; nothing verified live: a welcome/bot-disclosure message once per chat; opt-out (`зогс`, `stop`...) and opt-in (`эхлэх`, `start`) with a stored `opted_out` state (migration 002), and agent replies to an opted-out chat held back with a `[SYSTEM]` notice; deletion handoff keywords; `scripts/delete-user-data.ts` with a runbook in `docs/deploy.md`; outbound timeouts cut to 8 s (`src/timeouts.ts`), so the worst cases are 16 to 24 s, and 32 s only when an AI answer fails to send and the handoff then also fails; `docs/privacy.html` corrected (Messenger only, free-tier notice, masking, retention, deletion, token storage, automated assistant). Still open: live runs, reply time never measured, team and lawyer review of the privacy text and the Mongolian wording, backup retention, and hosting the policy. The "Product gaps" and "40-50 s" lines above describe the state before this follow-up.
+
 **Day 4 status:** the code and documents are written and tested against fakes. The acceptance ("all tests pass on the deployed server, the evaluation report is produced, and the App Review documentation is ready") is **NOT met**: there is no deployed server and no evaluation report. The App Review documentation is written, but the submission is not ready.
 
 **Blocked / needs team input**

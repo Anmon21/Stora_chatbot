@@ -114,10 +114,21 @@ messages go to staff. It returns to the bot when staff finish the conversation i
 tested live) or after 12 hours without activity (`RETURN_TO_BOT_HOURS`, checked every 10 minutes). So
 if step 1 or 2 ends in a handoff, staff must finish that conversation before the next step.
 
-**There is no welcome message in the code.** A greeting is handled like any other question: with no
-AI or FAQ it is handed to staff, and with them the prompt tells the model to hand off anything the FAQ
-does not cover. TODO(team): add a greeting entry to the FAQ and confirm that step 1 gets a reply. If it
-still hands off, remove step 1 from the instructions.
+**There is now a welcome message** (`T.WELCOME` in `src/core/templates.ts`). It tells the customer the
+assistant is a bot, how to reach a person (`ажилтан`) and how to stop automated replies (`зогс`). It is
+sent once per conversation, before the answer to the customer's first message, when the chat is in `bot`
+or `closed` state (never in `human`). If the send fails it is logged, the answer still goes out, and the
+welcome is tried again on the next message. Implemented and unit-tested against fakes only; never seen
+live. A greeting such as `Сайн байна уу` is then answered with the welcome **plus** whatever the normal
+flow gives: with no AI or FAQ it is handed to staff, and with them the prompt tells the model to hand off
+anything the FAQ does not cover. TODO(team): add a greeting entry to the FAQ if you want a second reply
+that is not a handoff, and check step 1 on the deployed server.
+
+**Opt-out.** A message that is exactly `зогс`, `зогсоо`, `зогсоох`, `stop` or `unsubscribe` (case and
+surrounding punctuation ignored) stops automated replies: the bot confirms once, then stays silent and
+forwards nothing. `эхлэх` or `start` turns it back on; a handoff keyword (`ажилтан`...) reaches a person.
+Agent replies to an opted-out chat are not sent to Meta: the agent gets a `[SYSTEM]` notice. If a
+reviewer tries `зогс`, send `эхлэх` before the next step.
 
 ### Text to paste into the submission
 
@@ -129,7 +140,10 @@ Fill in every `TODO(team)` first.
 > information. Order data shown in this test is fictional.
 >
 > **1. Greeting.** Send: `Сайн байна уу` (Hello).
-> Expected: TODO(team: the reply seen on the deployed server, with translation).
+> Expected: first the welcome, `Сайн байна уу! Би Stora.mn-ийн автомат туслах (бот). ...` (Hello! I am
+> Stora.mn's automated assistant (bot). Write your question. Write "ажилтан" to talk to a staff member,
+> or "зогс" to stop automated replies), then a second reply. TODO(team: the second reply seen on the
+> deployed server, with translation; without a FAQ entry it is the handoff notice).
 >
 > **2. FAQ question.** Send: TODO(team: one question answered by the FAQ, with no phone number and no
 > handoff keyword from `src/core/handoff-keywords.ts`).
@@ -210,23 +224,28 @@ From `[S10]` unless marked otherwise. The owner records it.
 - Text: `docs/privacy.html` in this repository. The service does **not** serve it.
 - Privacy policy URL: **TODO(team)** (host it publicly over HTTPS).
 
-Compare the page with the system and decide on each point before submitting (the page has not been
-changed):
+`docs/privacy.html` was corrected on 2026-12-02 for the points below. The edits are unreviewed by the
+team or a lawyer, and nothing here has been checked against the hosted page:
 
-| Point | Finding |
+| Point | Status |
 |---|---|
-| Free Gemini tier | The page does not say that Google may use free-tier content and have people review it. The team's plan is the free tier for fictional test data only, and the paid tier before real customers. A reviewer's messages that reach the AI step also go to the model |
-| "Access tokens and secrets are stored only in server configuration" | Not accurate: the Bitrix24 access, refresh and application tokens are stored in the database |
-| Finding a person's data "by Messenger or Instagram name" | The bot stores Meta's user ID, not names, and there is no lookup or deletion tool. The chat name in Bitrix24 shows only the last 4 characters of the ID. TODO(team): write the deletion procedure and test it |
-| "Message text is deleted automatically after 90 days" | Covers this database only: Bitrix24 chats and database backups keep copies. The job runs daily. While the app runs, a message left unprocessed is processed within 24 hours or marked failed, and its text is then deleted on the normal schedule. Stored error messages from Meta or Bitrix24 are never purged |
-| Phone and order numbers "are not sent to any AI service" | Phone numbers and runs of 6 or more digits are masked. While `ORDER_NUMBER_REGEX` is empty, a shorter order code would reach the AI |
-| Instagram | Mentioned, although this submission is Messenger only |
+| Free Gemini tier | Added to the page as a testing-phase notice between `<!-- TESTING-PHASE-NOTICE -->` markers (find and remove it when the paid tier is on). TODO(team): remove it only after billing is enabled |
+| Token storage | Page now says the Bitrix24 connection tokens are in our database and other secrets only in server configuration |
+| Finding a person's data | Page now says: write "delete my data" to the Page (staff see the chat) or email the contact; deleted within 30 days. Procedure and script exist (`docs/deploy.md`, "Deleting a person's data"); never run against live data |
+| Retention | Page says message text is deleted from our database after 90 days and that Bitrix24 and backup copies may be kept longer and are removed on request. The job runs daily. While the app runs, a message left unprocessed is processed within 24 hours or marked failed, and its text is then deleted on the normal schedule. Stored error messages from Meta or Bitrix24 are never purged |
+| Phone and order numbers and the AI | Page now says phone numbers and runs of 6 or more digits are masked before text goes to the AI. While `ORDER_NUMBER_REGEX` is empty, a shorter order code would reach the AI |
+| Instagram | Removed from the page (Messenger only; the code still supports it) |
+| Automated assistant | New paragraph: the chatbot is automated; `ажилтан` for a person, `зогс` to stop |
 
 ### Data deletion
 
 A data deletion URL may be a section of the privacy policy; the notes do not say it is mandatory
-`[S11]`. The page has a "Your choices and data deletion" section (request by email to the contact
-listed there, answer within 30 days). It has no anchor of its own. URL to enter: **TODO(team)**. Meta's
+`[S11]`. The page has a "Your choices and data deletion" section (write "delete my data" to the Page or
+email the contact listed there; deleted within 30 days). It has no anchor of its own. The procedure
+now exists: staff find the chat in Bitrix24 (`messenger:<userId>`), run `scripts/delete-user-data.ts`
+dry first and then with `--yes`, and delete the Bitrix24 chat by hand (`docs/deploy.md`). It is
+implemented and tested against a throwaway database only: **not tested live**, and backups keep
+copies until they expire (retention is the team's to define). URL to enter: **TODO(team)**. Meta's
 data-deletion callback page was not read, and the app has no callback.
 
 ### App Dashboard settings
@@ -286,11 +305,13 @@ Nothing below is ticked: none of it has been done and verified.
   Gemini default follows it. These are sums of timeouts, not measurements.
 - [ ] Hybrid bot (bot and humans): set the response setting in Page Settings > Advanced Messaging
       `[S5]`. TODO(team).
-- [ ] **Bot disclosure** where law requires it, otherwise best practice `[S5]`. **Not met:** no message
-      tells the customer they are talking to a bot. TODO(team): decide the wording and check the law
-      that applies; needs a code change.
-- [ ] **Opt-out honoured** `[S12]`. **Not met:** the code has no opt-out command and stores no opt-out.
-      A request to stop is treated as an ordinary message, and staff can still reply to that chat.
+- [ ] **Bot disclosure** where law requires it, otherwise best practice `[S5]`. Implemented and
+      unit-tested: the welcome message names the assistant as a bot, once per chat. Not verified live.
+      TODO(team): approve the Mongolian wording and check the law that applies.
+- [ ] **Opt-out honoured** `[S12]`. Implemented and unit-tested: the opt-out words stop automated
+      replies, the state is stored (`opted_out`), and staff replies to an opted-out chat are not sent to
+      Meta (the agent is told). Not verified live. A person can still be reached with a handoff keyword,
+      which ends the opt-out state; whether Meta accepts that is not covered by the notes.
 - [ ] **24-hour window** `[S5]`. Bot replies follow an incoming message. A message left unprocessed by
       a restart or crash is processed at the next start only while it is under 24 hours old (counted
       from when the bot stored it); an older one is marked failed and alerted, never answered. Tested
