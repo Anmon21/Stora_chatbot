@@ -11,6 +11,7 @@ import { detectIdentifiers } from './identifiers.js';
 import { buildOrderReply, mergeOrders } from './order-reply.js';
 import { T, handoffNotice } from './templates.js';
 import { matchesHandoffKeyword } from './keywords.js';
+import { isOptIn, isOptOut } from './opt-out.js';
 import { askAi } from '../llm/answer.js';
 import type { LlmClient } from '../llm/client.js';
 import type { Alerter } from './alerts.js';
@@ -123,6 +124,16 @@ async function answer(d: PipelineDeps, i: Inbound, text: string): Promise<'order
   return 'handoff';
 }
 
+/** Bot disclosure, once per conversation. A failure is logged and never stops the answer; the next message tries again. */
+async function welcome(d: PipelineDeps, i: Inbound) {
+  try {
+    await say(d, i, T.WELCOME, 'template');
+    await q.markWelcomed(d.pool, i.conversationId);
+  } catch (e) {
+    d.log.error({ err: (e as Error).message }, 'welcome message failed');
+  }
+}
+
 /** Customer-message pipeline (spec section 6). */
 export async function processInbound(d: PipelineDeps, i: Inbound): Promise<void> {
   try {
@@ -132,11 +143,28 @@ export async function processInbound(d: PipelineDeps, i: Inbound): Promise<void>
       d.log.warn({ platform: i.platform }, 'rate limit exceeded; message ignored');
     } else {
       const conv = await q.getConversation(d.pool, i.conversationId);
-      if (conv.state === 'human') {
+      if (conv.state !== 'opted_out' && isOptOut(i.text)) {
+        // Stops automated replies in any state; nothing goes to Bitrix24, not even from a `human` chat.
+        await q.setState(d.pool, i.conversationId, 'opted_out');
+        await q.setMessageRoute(d.pool, i.messageId, 'template');
+        await say(d, i, T.OPT_OUT_CONFIRM, 'template');
+      } else if (conv.state === 'opted_out') {
+        if (isOptIn(i.text)) {
+          await q.setState(d.pool, i.conversationId, 'bot');
+          await q.setMessageRoute(d.pool, i.messageId, 'template');
+          await say(d, i, T.OPT_IN_CONFIRM, 'template');
+        } else if (matchesHandoffKeyword(i.text)) {
+          await handoff(d, i);
+          await q.setMessageRoute(d.pool, i.messageId, 'handoff');
+        } else {
+          await q.setMessageRoute(d.pool, i.messageId, 'template'); // silence: no reply, not forwarded
+        }
+      } else if (conv.state === 'human') {
         await q.setMessageRoute(d.pool, i.messageId, 'forward');
         await toBitrix(d, i, i.mid, i.text);
       } else {
         if (conv.state === 'closed') await q.setState(d.pool, i.conversationId, 'bot');
+        if (!conv.welcomed_at) await welcome(d, i);
         const route = await answer(d, i, i.text);
         await q.setMessageRoute(d.pool, i.messageId, route);
       }

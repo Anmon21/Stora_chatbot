@@ -60,8 +60,9 @@ d('recovery of messages left `received` (mock Meta and Bitrix24)', () => {
   let deps: TestDeps;
 
   /** An inbound row that was stored but never processed, `ageSeconds` old. Text is a phone number, so it gets an order reply. */
-  async function stuckInbound(ageSeconds: number, user = 'U1'): Promise<Inbound> {
+  async function stuckInbound(ageSeconds: number, user = 'U1', welcomed = true): Promise<Inbound> {
     const conv = await q.upsertConversation(pool, 'messenger', user, new Date());
+    if (welcomed) await q.markWelcomed(pool, conv.id); // the welcome is covered by its own test below
     const mid = `mid${++n}`;
     const id = (await q.insertMessage(pool, { conversationId: conv.id, direction: 'in', sender: 'customer', text: '99112233', externalMessageId: mid }))!;
     await pool.query(`UPDATE messages SET created_at = now() - ($2 * interval '1 second') WHERE id=$1`, [id, ageSeconds]);
@@ -274,6 +275,23 @@ d('recovery of messages left `received` (mock Meta and Bitrix24)', () => {
       await recover(deps, SWEEP);
       expect((await row(bot)).status).toBe('received');
       expect(notices).toEqual([]);
+    });
+  });
+
+  describe('opt-out and welcome on the recovery path', () => {
+    const queued = (i: Inbound) => enqueueInbound(deps, i);
+    it('a recovered first message gets the welcome and then the answer', async () => {
+      const i = await stuckInbound(10 * 60, 'W1', false);
+      await queued(i);
+      expect(sent).toHaveLength(2);
+      expect(sent[0]).toBe(T.WELCOME);
+    });
+    it('a recovered opt-out message gets only the confirmation and the chat is opted out', async () => {
+      const i = await stuckInbound(10 * 60, 'W2', false);
+      await pool.query('UPDATE messages SET text=$2 WHERE id=$1', [i.messageId, 'зогс']);
+      await queued({ ...i, text: 'зогс' });
+      expect(sent).toEqual([T.OPT_OUT_CONFIRM]);
+      expect((await q.findConversation(pool, 'messenger', 'W2'))!.state).toBe('opted_out');
     });
   });
 });

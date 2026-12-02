@@ -84,6 +84,8 @@ d('failure cases at the HTTP routes', () => {
 
   const count = async (table: 'messages' | 'conversations') => (await pool.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n as number;
   const inbound = async () => (await pool.query(`SELECT status, route, meta_json FROM messages WHERE direction='in'`)).rows;
+  /** The welcome has its own tests; the others start with a conversation that was welcomed already. */
+  const seedWelcomed = async () => { await q.markWelcomed(pool, (await q.upsertConversation(pool, 'messenger', 'U1')).id); };
   const state = async () => (await q.findConversation(pool, 'messenger', 'U1'))!.state;
 
   beforeAll(async () => { await migrate(pool); });
@@ -117,6 +119,7 @@ d('failure cases at the HTTP routes', () => {
     expect(alerts).toEqual([]);
 
     // Control: the same body, correctly signed, is accepted, so only the signature caused the rejections.
+    await seedWelcomed();
     expect((await postMeta(body)).statusCode).toBe(200);
     await processed();
     expect(await count('conversations')).toBe(1);
@@ -125,6 +128,7 @@ d('failure cases at the HTTP routes', () => {
 
   it('the same signed delivery twice gets 200 twice, one stored message, one reply', async () => {
     start();
+    await seedWelcomed();
     const body = delivery('99112233');
     expect((await postMeta(body)).statusCode).toBe(200);
     await processed();
@@ -202,6 +206,7 @@ d('failure cases at the HTTP routes', () => {
   it('a hanging Order API: ORDER_SERVICE_DOWN, handoff, alert', async () => {
     const hang = vi.fn(() => new Promise<never>(() => {}));
     start({ orders: withTimeoutAndRetry({ findByPhone: hang, findByOrderNumber: hang }, 20) });
+    await seedWelcomed();
     expect((await postMeta(delivery('99112233'))).statusCode).toBe(200);
     await processed();
     expect(hang).toHaveBeenCalledTimes(2); // one retry
@@ -214,7 +219,8 @@ d('failure cases at the HTTP routes', () => {
   });
 
   /** The real Gemini client over a fake fetch that always answers with `response()`. */
-  function gemini(response: () => Response) {
+  async function gemini(response: () => Response) {
+    await seedWelcomed();
     const fetchImpl = vi.fn(async () => response());
     start({ llm: createLlmClient(cfg(), fetchImpl as unknown as typeof fetch), faq: 'Хураамж: 5%' });
     return fetchImpl;
@@ -231,7 +237,7 @@ d('failure cases at the HTTP routes', () => {
   }
 
   it('control: a valid Gemini answer is sent to the customer', async () => {
-    const fetchImpl = gemini(answering('{"reply":"Хураамж 5%","needs_human":false}', 'STOP'));
+    const fetchImpl = await gemini(answering('{"reply":"Хураамж 5%","needs_human":false}', 'STOP'));
     expect((await postMeta(delivery(QUESTION))).statusCode).toBe(200);
     await processed();
     expect(fetchImpl).toHaveBeenCalledTimes(1);
@@ -244,7 +250,7 @@ d('failure cases at the HTTP routes', () => {
     ['STOP with text that is not JSON', 'STOP', 'not json', 'not json'],
     ['MAX_TOKENS', 'MAX_TOKENS', '{"reply":"FICTIONAL CUT-OFF REPLY","needs_human":false}', 'FICTIONAL CUT-OFF REPLY'],
   ])('invalid Gemini output hands off and the raw text is never sent (%s)', async (_name, finishReason, raw, marker) => {
-    const fetchImpl = gemini(answering(raw, finishReason));
+    const fetchImpl = await gemini(answering(raw, finishReason));
     expect((await postMeta(delivery(QUESTION))).statusCode).toBe(200);
     await processed();
     expect(fetchImpl).toHaveBeenCalledTimes(1);
@@ -253,7 +259,7 @@ d('failure cases at the HTTP routes', () => {
   });
 
   it('a Gemini 429 hands off', async () => {
-    const fetchImpl = gemini(() => Response.json({ error: { message: 'FICTIONAL QUOTA ERROR' } }, { status: 429 }));
+    const fetchImpl = await gemini(() => Response.json({ error: { message: 'FICTIONAL QUOTA ERROR' } }, { status: 429 }));
     expect((await postMeta(delivery(QUESTION))).statusCode).toBe(200);
     await processed();
     expect(fetchImpl).toHaveBeenCalledTimes(1);

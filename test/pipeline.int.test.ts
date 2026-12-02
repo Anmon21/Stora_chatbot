@@ -9,6 +9,7 @@ import { OrderServiceDown, withTimeoutAndRetry } from '../src/orders/resilient.j
 import { createRateLimiter } from '../src/core/rate-limit.js';
 import type { AlertKind } from '../src/core/alerts.js';
 import * as q from '../src/db/queries.js';
+import { T } from '../src/core/templates.js';
 import type { LlmClient } from '../src/llm/client.js';
 
 // Runs only with a throwaway database: TEST_DATABASE_URL=postgres://... npm test
@@ -25,6 +26,7 @@ d('pipeline against Postgres (mock Meta and Bitrix24)', () => {
   const alerts: AlertKind[] = [];
   let deps: PipelineDeps;
   let n = 0;
+  let welcomed = true; // existing tests start with the welcome already done; the welcome tests turn this off
 
   const cfg = (extra: Record<string, string> = {}) => loadConfig({
     PUBLIC_BASE_URL: 'https://bot.example.com', DATABASE_URL: url!, META_APP_SECRET: 's', META_VERIFY_TOKEN: 'v', META_GRAPH_VERSION: 'v27.0',
@@ -40,6 +42,7 @@ d('pipeline against Postgres (mock Meta and Bitrix24)', () => {
 
   async function receive(text: string | null, user = 'U1', override?: PipelineDeps): Promise<Inbound> {
     const conv = await q.upsertConversation(pool, 'messenger', user, new Date());
+    if (welcomed) await q.markWelcomed(pool, conv.id);
     const mid = `mid${++n}`;
     const id = (await q.insertMessage(pool, { conversationId: conv.id, direction: 'in', sender: 'customer', text, externalMessageId: mid }))!;
     const inb: Inbound = { messageId: id, conversationId: conv.id, platform: 'messenger', userId: user, mid, text };
@@ -52,7 +55,7 @@ d('pipeline against Postgres (mock Meta and Bitrix24)', () => {
   afterAll(async () => { await pool.end(); });
   beforeEach(async () => {
     await pool.query('TRUNCATE messages, conversations RESTART IDENTITY CASCADE');
-    sent.length = 0; bitrixCalls.length = 0; alerts.length = 0; deps = mk();
+    sent.length = 0; bitrixCalls.length = 0; alerts.length = 0; deps = mk(); welcomed = true;
   });
 
   it('replies with order status for a phone number, no AI, no handoff', async () => {
@@ -156,6 +159,7 @@ d('pipeline against Postgres (mock Meta and Bitrix24)', () => {
       const llm: LlmClient = { async complete(_s, m) { seen.push(m.map((x) => x.content)); return { text: `{"reply":"reply ${seen.length}","needs_human":false}`, model: 'm', latencyMs: 1 }; } };
       // One webhook POST: both messages are stored before either is processed.
       const conv = await q.upsertConversation(pool, 'messenger', 'U1', new Date());
+      await q.markWelcomed(pool, conv.id);
       const batch: Inbound[] = [];
       for (const text of ['q1', 'q2']) {
         const mid = `mid-${text}`;
@@ -255,6 +259,100 @@ d('pipeline against Postgres (mock Meta and Bitrix24)', () => {
       const r = await pool.query(`SELECT status FROM messages WHERE direction='in'`);
       expect(r.rows[0].status).toBe('failed');
       expect(alerts).toEqual(['processing_failed']);
+    });
+  });
+
+  describe('welcome and opt-out', () => {
+    const routeOf = async (id: string) => (await pool.query('SELECT route, status FROM messages WHERE id=$1', [id])).rows[0];
+    const failFirst = (): PipelineDeps => {
+      let calls = 0;
+      return mk({ sendMeta: (async (_p: string, _u: string, text: string) => { if (++calls === 1) throw new Error('meta 503'); sent.push(text); return { messageId: `o${++n}` }; }) as any });
+    };
+
+    it('the welcome goes out once, before the answer', async () => {
+      welcomed = false;
+      await receive('99112233');
+      expect(sent).toHaveLength(2);
+      expect(sent[0]).toBe(T.WELCOME);
+      expect(sent[1]).toContain('••••4821');
+      await receive('99112233');
+      expect(sent).toHaveLength(3);
+      expect((await q.findConversation(pool, 'messenger', 'U1'))!.welcomed_at).not.toBeNull();
+    });
+    it('a failed welcome does not block the answer and is retried on the next message', async () => {
+      welcomed = false;
+      const flaky = failFirst();
+      await receive('99112233', 'U1', flaky);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain('••••4821');
+      expect((await q.findConversation(pool, 'messenger', 'U1'))!.welcomed_at).toBeNull();
+      await receive('99112233', 'U1', flaky);
+      expect(sent[1]).toBe(T.WELCOME);
+    });
+    it('a closed chat that was never welcomed gets the welcome too; a human chat does not', async () => {
+      welcomed = false;
+      const c = await q.upsertConversation(pool, 'messenger', 'U1', new Date());
+      await q.setState(pool, c.id, 'closed');
+      await receive('99112233');
+      expect(sent[0]).toBe(T.WELCOME);
+      sent.length = 0;
+      const h = await q.upsertConversation(pool, 'messenger', 'U2', new Date());
+      await q.setState(pool, h.id, 'human');
+      await receive('hello', 'U2');
+      expect(sent).toEqual([]);
+    });
+    it('opt-out as the very first message sends only the confirmation', async () => {
+      welcomed = false;
+      const inb = await receive('Зогс');
+      expect(sent).toEqual([T.OPT_OUT_CONFIRM]);
+      expect(await state()).toBe('opted_out');
+      expect(bitrixCalls).toHaveLength(0);
+      expect(await routeOf(inb.messageId)).toEqual({ route: 'template', status: 'processed' });
+    });
+    it('opted out: silence, no forwarding, no AI', async () => {
+      await receive('stop');
+      sent.length = 0;
+      const { llm, calls } = llmReturning('{"reply":"x","needs_human":false}');
+      const inb = await receive('Хураамж хэд вэ? 99112233', 'U1', mk({ llm, faq: 'f' }));
+      expect(sent).toEqual([]);
+      expect(bitrixCalls).toHaveLength(0);
+      expect(calls).toHaveLength(0);
+      expect(await state()).toBe('opted_out');
+      expect(await routeOf(inb.messageId)).toEqual({ route: 'template', status: 'processed' });
+    });
+    it('opted out: a handoff keyword reaches a person and the chat becomes human', async () => {
+      await receive('зогс');
+      sent.length = 0;
+      const inb = await receive('ажилтан');
+      expect(await state()).toBe('human');
+      expect(bitrixCalls).toHaveLength(1);
+      expect(sent).toEqual(['Таныг ажилтантай холбож байна. Түр хүлээнэ үү.']);
+      expect(await routeOf(inb.messageId)).toMatchObject({ route: 'handoff' });
+    });
+    it('opted out: "эхлэх" turns the bot back on', async () => {
+      await receive('зогс');
+      sent.length = 0;
+      await receive('Эхлэх!');
+      expect(sent).toEqual([T.OPT_IN_CONFIRM]);
+      expect(await state()).toBe('bot');
+      await receive('99112233');
+      expect(sent[1]).toContain('••••4821');
+    });
+    it('opt-out while talking to a person: confirmation only, nothing to Bitrix24', async () => {
+      const c = await q.upsertConversation(pool, 'messenger', 'U1', new Date());
+      await q.setState(pool, c.id, 'human', { handoff: true });
+      await receive('зогс');
+      expect(sent).toEqual([T.OPT_OUT_CONFIRM]);
+      expect(bitrixCalls).toHaveLength(0);
+      expect(await state()).toBe('opted_out');
+    });
+    it('a longer sentence containing the word is not an opt-out', async () => {
+      await receive('машины зогсоол хаана вэ');
+      expect(await state()).not.toBe('opted_out');
+    });
+    it('deletion requests are handed to a person', async () => {
+      await receive('delete my data');
+      expect(await state()).toBe('human');
     });
   });
 });
