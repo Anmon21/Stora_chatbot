@@ -273,16 +273,17 @@ Nothing below is ticked: none of it has been done and verified.
 
   | Path | Longest wait set by outbound timeouts |
   |---|---|
-  | AI answer | 15 s Gemini (`LLM_TIMEOUT_MS`) + 10 s Meta send = 25 s |
-  | Keyword handoff | 15 s Bitrix24 + 10 s Meta = 25 s; 35 s with a token refresh (10 s) |
-  | AI fails, then handoff | 15 s + 15 s + 10 s = 40 s |
-  | AI answer fails to send, then handoff | 15 s + 10 s + 15 s + 10 s = 50 s |
-  | Order service down (first message) | 2 attempts of 5 s + 10 s Meta = 20 s |
+  | AI answer | 8 s Gemini (`LLM_TIMEOUT_MS`) + 8 s Meta send = 16 s |
+  | Keyword handoff | 8 s Bitrix24 + 8 s Meta = 16 s; 24 s with a token refresh (8 s) |
+  | AI fails, then handoff | 8 s + 8 s + 8 s = 24 s |
+  | AI answer fails to send, then handoff | 8 s + 8 s + 8 s + 8 s = 32 s: a rare double failure, **still over 30 s** |
+  | Order service down (first message) | 2 attempts of 5 s + 8 s Meta = 18 s |
 
-  Database waits, an expired-token retry, each further part of a long reply (10 s) and earlier
-  messages queued in the same chat add to this. The customer gets **no reply at all** if Bitrix24
-  fails during a handoff, if processing fails, or when rate-limited. TODO(team): decide on shorter
-  timeouts (`LLM_TIMEOUT_MS` is configurable; the others need code changes).
+  The welcome message adds at most 8 s (a slow Meta send) on a chat's first message only. Database waits,
+  an expired-token retry, each further part of a long reply (8 s) and earlier messages queued in the same
+  chat add to this. The customer gets **no reply at all** if Bitrix24 fails during a handoff, if
+  processing fails, or when rate-limited. The 8 s limits are in one constant (`src/timeouts.ts`); the
+  Gemini default follows it. These are sums of timeouts, not measurements.
 - [ ] Hybrid bot (bot and humans): set the response setting in Page Settings > Advanced Messaging
       `[S5]`. TODO(team).
 - [ ] **Bot disclosure** where law requires it, otherwise best practice `[S5]`. **Not met:** no message

@@ -16,7 +16,7 @@ describe('loadConfig Day 3 settings', () => {
     const c = loadConfig(base);
     expect(c.WORK_DAYS).toEqual([1, 2, 3, 4, 5, 6]);
     expect([c.WORK_OPEN, c.WORK_CLOSE, c.WORK_TZ]).toEqual(['09:00', '18:00', 'Asia/Ulaanbaatar']);
-    expect([c.RETURN_TO_BOT_HOURS, c.LLM_TIMEOUT_MS, c.LLM_MAX_TOKENS, c.FAQ_PATH]).toEqual([12, 15000, 1024, 'content/faq.md']);
+    expect([c.RETURN_TO_BOT_HOURS, c.LLM_TIMEOUT_MS, c.LLM_MAX_TOKENS, c.FAQ_PATH]).toEqual([12, 8000, 1024, 'content/faq.md']);
     expect(c.LLM_THINKING_LEVEL).toBe('minimal');
   });
   it('rejects an unknown timezone', () => expect(() => loadConfig({ ...base, WORK_TZ: 'Nowhere/Land' })).toThrow(/WORK_TZ/));

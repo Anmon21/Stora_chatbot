@@ -1,6 +1,7 @@
 import type { Config } from '../config.js';
 import type { Platform } from './webhook.js';
 import { splitByBytes } from './split.js';
+import { OUTBOUND_TIMEOUT_MS } from '../timeouts.js';
 
 export type SendResult = { messageId: string };
 
@@ -52,7 +53,7 @@ export function createMetaSender(cfg: Config, fetchImpl: typeof fetch = fetch) {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
     });
     const json = (await res.json().catch(() => ({}))) as {
       message_id?: string;

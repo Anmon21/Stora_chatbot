@@ -2,6 +2,7 @@ import type { Config } from '../config.js';
 import type { Pool } from '../db/index.js';
 import type { Logger } from '../logger.js';
 import { loadAuth, refreshAuth, type BitrixAuth } from './auth.js';
+import { OUTBOUND_TIMEOUT_MS } from '../timeouts.js';
 
 export class BitrixError extends Error {
   constructor(message: string, readonly code?: string) {
@@ -33,7 +34,7 @@ export function createBitrixClient(cfg: Config, pool: Pool, log: Logger, onRefre
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ ...params, auth: a.accessToken }),
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
     });
     const j = (await res.json().catch(() => ({}))) as Envelope<T>;
     if (j.error === 'expired_token' && !retried) {

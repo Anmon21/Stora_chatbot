@@ -1,6 +1,7 @@
 import type { Config } from '../config.js';
 import type { Pool } from '../db/index.js';
 import type { Logger } from '../logger.js';
+import { OUTBOUND_TIMEOUT_MS } from '../timeouts.js';
 
 export type BitrixAuth = {
   accessToken: string;
@@ -55,7 +56,7 @@ export async function refreshAuth(
   u.searchParams.set('client_secret', cfg.BITRIX_CLIENT_SECRET);
   u.searchParams.set('refresh_token', current.refreshToken);
   try {
-    const res = await fetchImpl(u, { signal: AbortSignal.timeout(10_000) });
+    const res = await fetchImpl(u, { signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS) });
     const j = (await res.json()) as OAuthResponse;
     if (!res.ok || !j.access_token || !j.refresh_token) {
       throw new Error(`Bitrix24 token refresh failed: ${j.error ?? res.status} ${j.error_description ?? ''}`.trim());

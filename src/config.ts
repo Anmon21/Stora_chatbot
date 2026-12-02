@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { OUTBOUND_TIMEOUT_MS } from './timeouts.js';
 
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'must be HH:MM (24h)');
 const tz = z.string().refine((v) => { try { new Intl.DateTimeFormat('en', { timeZone: v }); return true; } catch { return false; } }, 'must be a valid IANA timezone');
@@ -39,7 +40,7 @@ const schema = z.object({
   // The client adds `models/` to the URL itself: a value copied from the API docs would otherwise double it.
   LLM_MODEL: z.string().optional().transform((v) => v?.replace(/^models\//, '')),
   LLM_THINKING_LEVEL: z.preprocess((v) => (v === '' ? undefined : v), z.enum(['minimal', 'low', 'medium', 'high']).default('minimal')),
-  LLM_TIMEOUT_MS: z.coerce.number().int().positive().default(15000),
+  LLM_TIMEOUT_MS: z.coerce.number().int().positive().default(OUTBOUND_TIMEOUT_MS),
   LLM_MAX_TOKENS: z.coerce.number().int().positive().default(1024),
   FAQ_PATH: z.string().default('content/faq.md'),
 
