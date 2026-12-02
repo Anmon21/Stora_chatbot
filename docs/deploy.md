@@ -294,6 +294,31 @@ a protected copy of `.env` and `content/faq.md`.
 Even so, a backup can hold a message's text for the backup's lifetime after the database has
 deleted it, so shorter is better. Handle data deletion requests with these copies in mind.
 
+### Deleting a person's data
+
+A person can ask by writing "delete my data" to the Page (the bot hands that chat to staff) or by
+email. Answer **within 30 days**. The script removes the conversation and its messages from this
+database only; it cannot reach Bitrix24.
+
+1. Open the chat in Bitrix24. Its external chat id is `messenger:<userId>`; the `<userId>` is the
+   person's Messenger id. Check that it is the right chat.
+2. Dry run first. It counts and deletes nothing, and prints only the last 4 characters of the id:
+   ```sh
+   docker compose exec app node dist/scripts/delete-user-data.js messenger <userId>
+   ```
+3. If the counts look right, delete (one transaction; running it again is harmless):
+   ```sh
+   docker compose exec app node dist/scripts/delete-user-data.js messenger <userId> --yes
+   ```
+4. **Delete the chat in Bitrix24 by hand.** The script cannot.
+5. Tell the person it is done.
+
+Database backups keep a copy until they expire. The backup command above deletes backups after
+about 14 days; the team defines the final backup retention, including off-server copies. If a
+backup is ever restored, repeat the deletions made since it was taken. On a development checkout
+the same thing is `DATABASE_URL=... npm run delete-user -- messenger <userId> [--yes]`. The
+script has been tested only against a throwaway database, never against live data.
+
 ### Restore a backup
 
 The backup is restored into a **new, empty database**, which takes the live one's place only if
