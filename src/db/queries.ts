@@ -2,8 +2,8 @@ import type { Pool } from './index.js';
 import type { Platform } from '../meta/webhook.js';
 
 export type Conversation = {
-  id: string; platform: Platform; external_user_id: string; state: 'bot' | 'human' | 'closed';
-  bitrix_chat_id: string | null; last_customer_message_at: Date | null;
+  id: string; platform: Platform; external_user_id: string; state: 'bot' | 'human' | 'closed' | 'opted_out';
+  bitrix_chat_id: string | null; last_customer_message_at: Date | null; welcomed_at: Date | null;
 };
 
 export async function upsertConversation(pool: Pool, platform: Platform, externalUserId: string, customerAt?: Date): Promise<Conversation> {
@@ -61,9 +61,20 @@ export async function setBitrixChatId(pool: Pool, conversationId: string, chatId
   await pool.query('UPDATE conversations SET bitrix_chat_id=$2, updated_at=now() WHERE id=$1', [conversationId, chatId]);
 }
 
-/** Records a delivered agent reply. An agent who is answering means the chat is `human`, even if the idle sweep closed it first. */
+/**
+ * Records a delivered agent reply. An agent who is answering means the chat is `human`, even if the idle sweep closed it
+ * first. An `opted_out` chat is never moved (the caller does not send to it either).
+ */
 export async function touchAgentMessage(pool: Pool, conversationId: string) {
-  await pool.query("UPDATE conversations SET last_agent_message_at=now(), state='human', updated_at=now() WHERE id=$1", [conversationId]);
+  await pool.query(
+    "UPDATE conversations SET last_agent_message_at=now(), state = CASE WHEN state='opted_out' THEN state ELSE 'human' END, updated_at=now() WHERE id=$1",
+    [conversationId],
+  );
+}
+
+/** Marks the welcome message as sent; only the first call has an effect. */
+export async function markWelcomed(pool: Pool, id: string) {
+  await pool.query('UPDATE conversations SET welcomed_at=now() WHERE id=$1 AND welcomed_at IS NULL', [id]);
 }
 
 export async function getConversation(pool: Pool, id: string): Promise<Conversation> {
