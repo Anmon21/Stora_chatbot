@@ -266,6 +266,10 @@ curl https://bot.example.com/health
 
 Database migrations run at startup and are **not** undone by a rollback. If the update added a
 file in `migrations/`, check that the old code works with the new schema, or restore the backup.
+Rolling back past migration 002 un-does opt-outs: old code does not know the `opted_out` state, so those
+customers would get automated replies again. Also, an `.env` copied from before 002 may still say
+`LLM_TIMEOUT_MS=15000`, which overrides the new 8000 default and breaks the 30-second reply budget in
+`docs/app-review.md`; set it to 8000 (or delete the line).
 Do not roll back past the commit that added this guide: the older Docker setup is incomplete
 (for example, Caddy does not receive `PUBLIC_HOST`). To follow updates again:
 `git checkout main`, then update as above.

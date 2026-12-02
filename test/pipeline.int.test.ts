@@ -320,6 +320,15 @@ d('pipeline against Postgres (mock Meta and Bitrix24)', () => {
       expect(await state()).toBe('opted_out');
       expect(await routeOf(inb.messageId)).toEqual({ route: 'template', status: 'processed' });
     });
+    it('opted out: a sticker or photo (non-text) gets no automated reply either', async () => {
+      await receive('stop');
+      sent.length = 0;
+      const inb = await receive(null);
+      expect(sent).toEqual([]);
+      expect(bitrixCalls).toHaveLength(0);
+      expect(await state()).toBe('opted_out');
+      expect(await routeOf(inb.messageId)).toEqual({ route: 'template', status: 'processed' });
+    });
     it('opted out: a handoff keyword reaches a person and the chat becomes human', async () => {
       await receive('зогс');
       sent.length = 0;

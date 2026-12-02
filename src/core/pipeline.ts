@@ -138,7 +138,10 @@ async function welcome(d: PipelineDeps, i: Inbound) {
 export async function processInbound(d: PipelineDeps, i: Inbound): Promise<void> {
   try {
     if (i.text === null) {
-      await say(d, i, T.NON_TEXT, 'template');
+      // After an opt-out even this automated notice stays unsent (a sticker or like is a common reply to the confirmation).
+      const conv = await q.getConversation(d.pool, i.conversationId);
+      if (conv.state === 'opted_out') await q.setMessageRoute(d.pool, i.messageId, 'template');
+      else await say(d, i, T.NON_TEXT, 'template');
     } else if (!d.allow(`${i.platform}:${i.userId}`)) {
       d.log.warn({ platform: i.platform }, 'rate limit exceeded; message ignored');
     } else {
