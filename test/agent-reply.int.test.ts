@@ -4,6 +4,7 @@ import { migrate } from '../src/db/migrate.js';
 import { createLogger } from '../src/logger.js';
 import { handleAgentMessage, type AgentReplyDeps } from '../src/core/agent-reply.js';
 import type { AlertKind } from '../src/core/alerts.js';
+import { T } from '../src/core/templates.js';
 import * as q from '../src/db/queries.js';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -149,5 +150,18 @@ d('agent replies (mock Meta and Bitrix24)', () => {
     await pool.query(`UPDATE messages SET status=$1 WHERE external_message_id='bx:12'`, [status]);
     await handleAgentMessage(deps(), agentMsg(12));
     expect(sends).toHaveLength(0);
+  });
+
+  it('opted-out chat: nothing is sent to Meta, the row fails, the agent is told, the state stays opted_out', async () => {
+    const c = await conversationWithCustomerAt(1 * H);
+    await q.setState(pool, c.id, 'opted_out');
+    await handleAgentMessage(deps(), agentMsg(90));
+    expect(sends).toEqual([]);
+    expect(delivered).toEqual([]);
+    expect(await rowStatus('bx:90')).toMatchObject({ status: 'failed', meta_json: { error: 'opted_out' } });
+    expect(notices).toEqual([T.AGENT_FAIL_OPTED_OUT]);
+    expect(alerts).toEqual(['agent_delivery_failed']);
+    const after = (await pool.query('SELECT state, last_agent_message_at FROM conversations WHERE id=$1', [c.id])).rows[0];
+    expect(after).toEqual({ state: 'opted_out', last_agent_message_at: null });
   });
 });

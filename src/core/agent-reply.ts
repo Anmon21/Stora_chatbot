@@ -74,6 +74,14 @@ export async function handleAgentMessage(d: AgentReplyDeps, m: AgentMessage): Pr
 }
 
 async function deliver(d: AgentReplyDeps, m: AgentMessage, conv: q.Conversation, platform: Platform, userId: string, text: string, rowId: string) {
+  if (conv.state === 'opted_out') {
+    // The customer asked for no automated messages; an agent reply would go out on the same channel, so it is held back.
+    d.log.warn('agent reply not sent: customer opted out');
+    d.alert?.('agent_delivery_failed');
+    await q.setMessageStatus(d.pool, rowId, 'failed', { error: 'opted_out' });
+    await notifyAgent(d, platform, userId, rowId, T.AGENT_FAIL_OPTED_OUT);
+    return;
+  }
   const window = sendWindow(conv.last_customer_message_at, (d.now ?? (() => new Date()))());
   if (window === 'expired') {
     d.log.warn('agent reply not sent: customer window expired');
