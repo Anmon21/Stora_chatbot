@@ -1,6 +1,6 @@
 /**
  * Compares the two Gemini models in MODELS on real past questions and writes a Markdown report.
- *   npm run eval [-- --questions eval/questions.jsonl --faq content/faq.md --out report.md --delay-ms 6000]
+ *   npm run eval [-- --questions eval/questions.jsonl --faq content/faq.md --out report.md --delay-ms 6000 --model gemini-3.5-flash-lite]
  * Questions: one {"question": "...", "expected": "answer" | "handoff"} per line (see eval/questions.example.jsonl).
  * Reads only GEMINI_API_KEY, FAQ_PATH and ORDER_NUMBER_REGEX, so the rest of the bot need not be configured.
  * An existing report is never overwritten: it may hold a person's verdicts.
@@ -27,6 +27,7 @@ async function main() {
       faq: { type: 'string', default: process.env.FAQ_PATH || 'content/faq.md' },
       out: { type: 'string', default: `eval/report-${date.toISOString().slice(0, 10)}.md` },
       'delay-ms': { type: 'string', default: '6000' },
+      model: { type: 'string' },
     },
   });
   if (!/^\d+$/.test(values['delay-ms'])) throw new Error('--delay-ms must be a whole number of milliseconds');
@@ -57,7 +58,9 @@ async function main() {
   await access(dirname(values.out), constants.W_OK);
 
   const results: { model: string; rows: Row[] }[] = [];
-  for (const { model, thinkingLevel } of MODELS) {
+  const chosen = values.model ? MODELS.filter((m) => m.model === values.model) : MODELS;
+  if (!chosen.length) throw new Error(`--model must be one of: ${MODELS.map((m) => m.model).join(', ')}`);
+  for (const { model, thinkingLevel } of chosen) {
     console.log(`${model}: asking ${questions.length} questions, ${delayMs} ms apart...`);
     const client = createLlmClient({
       GEMINI_API_KEY: key, LLM_MODEL: model, LLM_THINKING_LEVEL: thinkingLevel, LLM_TIMEOUT_MS: 30_000, LLM_MAX_TOKENS: 1024,
