@@ -279,6 +279,21 @@ d('pipeline against Postgres (mock Meta and Bitrix24)', () => {
       expect(sent).toHaveLength(3);
       expect((await q.findConversation(pool, 'messenger', 'U1'))!.welcomed_at).not.toBeNull();
     });
+    it('a greeting as the first message gets only the welcome; later greetings go to the AI path', async () => {
+      welcomed = false;
+      const inb = await receive('Сайн байна уу!');
+      expect(sent).toEqual([T.WELCOME]);
+      expect(await routeOf(inb.messageId)).toEqual({ route: 'template', status: 'processed' });
+      await receive('hi');
+      expect(sent).toHaveLength(2); // welcomed already: the normal path answers
+      expect(sent[0]).toBe(T.WELCOME);
+    });
+    it('a first message that only starts with a greeting is still answered', async () => {
+      welcomed = false;
+      await receive('Сайн байна уу 99112233');
+      expect(sent).toHaveLength(2);
+      expect(sent[1]).toContain('••••4821');
+    });
     it('a failed welcome does not block the answer and is retried on the next message', async () => {
       welcomed = false;
       const flaky = failFirst();

@@ -12,6 +12,7 @@ import { buildOrderReply, mergeOrders } from './order-reply.js';
 import { T, handoffNotice } from './templates.js';
 import { matchesHandoffKeyword } from './keywords.js';
 import { isOptIn, isOptOut } from './opt-out.js';
+import { isGreeting } from './greeting.js';
 import { askAi } from '../llm/answer.js';
 import type { LlmClient } from '../llm/client.js';
 import type { Alerter } from './alerts.js';
@@ -125,12 +126,14 @@ async function answer(d: PipelineDeps, i: Inbound, text: string): Promise<'order
 }
 
 /** Bot disclosure, once per conversation. A failure is logged and never stops the answer; the next message tries again. */
-async function welcome(d: PipelineDeps, i: Inbound) {
+async function welcome(d: PipelineDeps, i: Inbound): Promise<boolean> {
   try {
     await say(d, i, T.WELCOME, 'template');
     await q.markWelcomed(d.pool, i.conversationId);
+    return true;
   } catch (e) {
     d.log.error({ err: (e as Error).message }, 'welcome message failed');
+    return false;
   }
 }
 
@@ -167,9 +170,13 @@ export async function processInbound(d: PipelineDeps, i: Inbound): Promise<void>
         await toBitrix(d, i, i.mid, i.text);
       } else {
         if (conv.state === 'closed') await q.setState(d.pool, i.conversationId, 'bot');
-        if (!conv.welcomed_at) await welcome(d, i);
-        const route = await answer(d, i, i.text);
-        await q.setMessageRoute(d.pool, i.messageId, route);
+        const welcomedNow = !conv.welcomed_at && await welcome(d, i);
+        if (welcomedNow && isGreeting(i.text)) {
+          await q.setMessageRoute(d.pool, i.messageId, 'template'); // the welcome was the greeting
+        } else {
+          const route = await answer(d, i, i.text);
+          await q.setMessageRoute(d.pool, i.messageId, route);
+        }
       }
     }
     await q.setMessageStatus(d.pool, i.messageId, 'processed');
